@@ -1,0 +1,113 @@
+diff --git a/game/client/viewpostprocess.cpp b/game/client/viewpostprocess.cpp
+index 0a1f74f..b1736b2 100644
+--- a/game/client/viewpostprocess.cpp
++++ b/game/client/viewpostprocess.cpp
+@@ -6,6 +6,9 @@
+ 
+ #include "cbase.h"
+ #include "tier0/icommandline.h"
++#ifdef OSX
++#include <dlfcn.h>
++#endif
+ 
+ #include "materialsystem/imaterialsystem.h"
+ #include "materialsystem/itexture.h"
+@@ -49,6 +52,10 @@ static ConVar mat_postprocessing_combine( "mat_postprocessing_combine", "1", FCV
+ static ConVar mat_metal_meter_stride( "mat_metal_meter_stride", "1", 0,
+     "Metal auto-exposure sample spacing in pixels (1 for every pixel).", true, 1, true, 4 );
+ static ConVar mat_dynamic_tonemapping( "mat_dynamic_tonemapping", "1", FCVAR_CHEAT );
++#ifdef OSX
++static ConVar mat_metal_scene_bloom( "mat_metal_scene_bloom", "0", 0,
++	"Metal post processing: 0 stock, 1 scene-backed bloom, 2 also compute full exposure, 3 compare both exposure counts." );
++#endif
+ static ConVar mat_show_ab_hdr( "mat_show_ab_hdr", "0" );
+ static ConVar mat_tonemapping_occlusion_use_stencil( "mat_tonemapping_occlusion_use_stencil", "0" );
+ ConVar mat_debug_autoexposure("mat_debug_autoexposure","0", FCVAR_CHEAT);
+@@ -532,6 +539,21 @@ void CHistogram_entry_t::IssueQuery( int frm_num )
+ 			}
+ 		}
+ 	}
++#ifdef OSX
++	if ( mat_metal_scene_bloom.GetInt() >= 2 && stride == 1 && metal && !xl && !yl &&
++	     !mat_tonemapping_occlusion_use_stencil.GetBool() )
++	{
++		typedef void (*MeterRegion)(int, int, int, int, int);
++		static MeterRegion region = (MeterRegion)dlsym( RTLD_DEFAULT, "SourceMetalMeterRegion" );
++		if ( region )
++		{
++			ICallQueue *queue = pRenderContext->GetCallQueue();
++			int mode = mat_metal_scene_bloom.GetInt();
++			if ( queue ) queue->QueueCall( region, drawX, drawY, sampleWidth, sampleHeight, mode );
++			else region( drawX, drawY, sampleWidth, sampleHeight, mode );
++		}
++	}
++#endif
+ 	pRenderContext->DrawScreenSpaceRectangle( test_mat, drawX, drawY, sampleWidth, sampleHeight,
+ 		firstTexelX, firstTexelY, lastTexelX, lastTexelY, dest_width, dest_height );
+ 	if ( meterTarget )
+@@ -1650,7 +1672,30 @@ static void DoPreBloomTonemapping( IMatRenderContext *pRenderContext, int nX, in
+ 		if ( s_bScreenEffectTextureIsUpdated == false )
+ 		{
+ 			// FIXME: nX/nY/nWidth/nHeight are used here, but the equivalent parameters are ignored in Generate8BitBloomTexture
++#ifdef OSX
++			typedef void (*SnapshotMarker)(bool);
++			static SnapshotMarker mark = CommandLine()->FindParm( "-metal" )
++				? (SnapshotMarker)dlsym( RTLD_DEFAULT, "SourceMetalPostSnapshot" ) : NULL;
++			bool useScene = mark && mat_metal_scene_bloom.GetBool() && mat_metal_meter_stride.GetInt() == 1
++				&& !nX && !nY && !g_bDumpRenderTargets && !mat_show_histogram.GetBool()
++				&& !mat_debug_autoexposure.GetBool() && !mat_tonemapping_occlusion_use_stencil.GetBool()
++				&& !debug_postproc.GetBool() && !split_postproc.GetBool() && !mat_show_ab_hdr.GetBool()
++				&& mat_postprocessing_combine.GetBool();
++			ICallQueue *queue = useScene ? pRenderContext->GetCallQueue() : NULL;
++			if ( useScene )
++			{
++				if ( queue ) queue->QueueCall( mark, true );
++				else mark( true );
++			}
++#endif
+ 			UpdateScreenEffectTexture( 0, nX, nY, nWidth, nHeight, true );
++#ifdef OSX
++			if ( useScene )
++			{
++				if ( queue ) queue->QueueCall( mark, false );
++				else mark( false );
++			}
++#endif
+ 			s_bScreenEffectTextureIsUpdated = true;
+ 		}
+ 
+diff --git a/togl/linuxwin/dxabstract.cpp b/togl/linuxwin/dxabstract.cpp
+index 59ffd96..4919ae1 100644
+--- a/togl/linuxwin/dxabstract.cpp
++++ b/togl/linuxwin/dxabstract.cpp
+@@ -38,6 +38,7 @@
+ 
+ #ifdef TOGL_METAL
+ #include "../metal/mtlbackend.h"
++extern "C" void SourceMetalDiscardSwap(bool enabled);
+ #else
+ #include "glmgr_flush.inl"
+ #endif
+@@ -2261,6 +2262,9 @@ HRESULT IDirect3DIndexBuffer9::GetDesc(D3DINDEXBUFFER_DESC *pDesc)
+ 
+ void	ConvertPresentationParamsToGLMDisplayParams( D3DPRESENT_PARAMETERS *d3dp, GLMDisplayParams *gldp )
+ {
++#ifdef TOGL_METAL
++	SourceMetalDiscardSwap(d3dp->SwapEffect == D3DSWAPEFFECT_DISCARD);
++#endif
+ 	memset( gldp, 0, sizeof(*gldp) );
+ 
+ 	gldp->m_fsEnable					=	!d3dp->Windowed;
+diff --git a/togl/wscript b/togl/wscript
+index cbeff45..dd018b5 100755
+--- a/togl/wscript
++++ b/togl/wscript
+@@ -87,7 +87,7 @@ def build(bld):
+ 			includes = includes + ["linuxwin", "metal"],
+ 			defines  = defines + ["TOGL_METAL"],
+ 			use      = ["tier0","tier1","tier2","vstdlib","mathlib","SDL2"],
+-			framework = ["Metal", "QuartzCore", "CoreVideo", "Foundation", "Cocoa"],
++			framework = ["Metal", "QuartzCore", "CoreVideo", "IOSurface", "Foundation", "Cocoa"],
+ 			install_path = install_path,
+ 			subsystem = bld.env.MSVC_SUBSYSTEM,
+ 			idx      = bld.get_taskgen_count()

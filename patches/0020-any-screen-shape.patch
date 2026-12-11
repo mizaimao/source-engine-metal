@@ -1,0 +1,244 @@
+diff --git a/appframework/glmrendererinfo_osx.mm b/appframework/glmrendererinfo_osx.mm
+index 8b3bb12..9135b76 100644
+--- a/appframework/glmrendererinfo_osx.mm
++++ b/appframework/glmrendererinfo_osx.mm
+@@ -1581,6 +1581,7 @@ void	GetDriverInfoString_NV( char *driverNameBuf, int driverNameBufLen )
+ 		{
+ 			// the panel: the mode macOS marks native
+ 			size_t panelWidth = 0, panelHeight = 0;
++			uint panelRefresh = 0;
+ 			for ( CFIndex i = 0; i < CFArrayGetCount( all ); i++ )
+ 			{
+ 				CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex( all, i );
+@@ -1588,6 +1589,7 @@ void	GetDriverInfoString_NV( char *driverNameBuf, int driverNameBufLen )
+ 				{
+ 					panelWidth = MAX( panelWidth, CGDisplayModeGetPixelWidth( mode ) );
+ 					panelHeight = MAX( panelHeight, CGDisplayModeGetPixelHeight( mode ) );
++					panelRefresh = MAX( panelRefresh, (uint)CGDisplayModeGetRefreshRate( mode ) );
+ 				}
+ 			}
+ 			for ( CFIndex i = 0; i < CFArrayGetCount( all ); i++ )
+@@ -1607,6 +1609,25 @@ void	GetDriverInfoString_NV( char *driverNameBuf, int driverNameBufLen )
+ 				if ( !listed )
+ 					m_modes->AddToTail( new GLMDisplayMode( width, height, refresh ) );
+ 			}
++			static const uint s_CommonSizes[][2] = {
++				{ 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1152, 864 }, { 1280, 960 }, { 1400, 1050 }, { 1600, 1200 },
++				{ 2048, 1536 },
++				{ 1280, 720 }, { 1366, 768 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3200, 1800 }, { 3840, 2160 },
++				{ 1280, 800 }, { 1440, 900 }, { 1680, 1050 }, { 1920, 1200 }, { 2560, 1600 }, { 2880, 1800 } };
++			for ( int i = 0; panelWidth && i < (int)ARRAYSIZE( s_CommonSizes ); i++ )
++			{
++				const uint width = s_CommonSizes[i][0], height = s_CommonSizes[i][1];
++				if ( width > panelWidth || height > panelHeight )
++					continue;
++				bool listed = false;
++				FOR_EACH_VEC( *m_modes, j )
++				{
++					const GLMDisplayModeInfoFields &info = (*m_modes)[j]->m_info;
++					listed |= info.m_modePixelWidth == width && info.m_modePixelHeight == height;
++				}
++				if ( !listed )
++					m_modes->AddToTail( new GLMDisplayMode( width, height, panelRefresh ) );
++			}
+ 			CFRelease( all );
+ 		}
+ 	}
+diff --git a/appframework/sdlmgr.cpp b/appframework/sdlmgr.cpp
+index 4f0f938..c223a99 100644
+--- a/appframework/sdlmgr.cpp
++++ b/appframework/sdlmgr.cpp
+@@ -393,6 +393,8 @@ private:
+ #ifdef OSX
+ 	int m_nMouseGameWidth;	// fullscreen: the size the game draws at; 0 in a window
+ 	int m_nMouseGameHeight;
++	float m_flMouseXOffset;	// fullscreen: the black bars left and above the picture, in window points
++	float m_flMouseYOffset;
+ 	void UpdateMouseScale();
+ #endif
+ 
+@@ -474,6 +476,35 @@ static int GetLargestDisplaySize( int& Width, int& Height )
+ }
+ 
+ #ifdef OSX
++
++// A position in the window (points) in the game's pixels, past the black bars, inside the picture.
++static int SourceMouseToGame( int window, float offset, float scale, int size )
++{
++	int game = ( int )( ( window - offset ) * scale );
++	if ( size > 0 )
++		game = MAX( 0, MIN( game, size - 1 ) );
++	return game;
++}
++
++// The rectangle a picture of game size takes in a target: the whole target, or, for another shape (more than 1%
++// off), the largest rectangle of the picture's shape, centered, with black bars around it, as a monitor's aspect
++// scaling shows it. The Metal renderer's present does the same (togl/metal/mtlbackend.mm).
++static void SourceFitPicture( int gameWidth, int gameHeight, int targetWidth, int targetHeight, int &x, int &y, int &width, int &height )
++{
++	x = y = 0;
++	width = targetWidth;
++	height = targetHeight;
++	if ( gameWidth <= 0 || gameHeight <= 0 || targetWidth <= 0 || targetHeight <= 0 )
++		return;
++	const float sx = ( float )targetWidth / gameWidth, sy = ( float )targetHeight / gameHeight;
++	if ( fabsf( sx - sy ) <= 0.01f * MAX( sx, sy ) )
++		return;
++	const float s = MIN( sx, sy );
++	width = ( int )( gameWidth * s + 0.5f );
++	height = ( int )( gameHeight * s + 0.5f );
++	x = ( targetWidth - width ) / 2;
++	y = ( targetHeight - height ) / 2;
++}
+ #endif
+ 
+ CON_COMMAND( grab_window, "grab/ungrab window." )
+@@ -588,6 +619,8 @@ InitReturnVal_t CSDLMgr::Init()
+ #ifdef OSX
+ 	m_nMouseGameWidth = 0;
+ 	m_nMouseGameHeight = 0;
++	m_flMouseXOffset = 0.0f;
++	m_flMouseYOffset = 0.0f;
+ #endif
+ 
+ 	m_bGotMouseButtonDown = false;
+@@ -1101,8 +1134,8 @@ void CSDLMgr::SetCursorPosition( int x, int y )
+ #ifdef OSX
+ 	// x and y are the game's pixels; the warp takes a window position.
+ 	UpdateMouseScale();
+-	x = ( int )( x / m_flMouseXScale + 0.5f );
+-	y = ( int )( y / m_flMouseYScale + 0.5f );
++	x = ( int )( x / m_flMouseXScale + m_flMouseXOffset + 0.5f );
++	y = ( int )( y / m_flMouseYScale + m_flMouseYOffset + 0.5f );
+ #endif
+ 	SDL_WarpMouseInWindow(m_Window, x, y);
+ }
+@@ -1319,6 +1352,36 @@ void CSDLMgr::ShowPixels( CShowPixelsParams *params )
+ 			int dstymax = 0;
+ 
+ 			SDL_GL_GetDrawableSize(m_Window, &dstxmax, &dstymax);
++#ifdef OSX
++			{
++				// a picture of another shape than the window is shown whole with black bars
++				// (SourceFitPicture), never stretched.
++				int fitX, fitY, fitWidth, fitHeight;
++				SourceFitPicture( srcxmax, srcymax, dstxmax, dstymax, fitX, fitY, fitWidth, fitHeight );
++				if ( fitWidth != dstxmax || fitHeight != dstymax )
++				{
++					// the bars: clear the window's buffer, with the scissor test and the color mask as the
++					// game left them put back after
++					GLboolean scissor = glIsEnabled( GL_SCISSOR_TEST );
++					GLboolean mask[4];
++					GLfloat clear[4];
++					glGetBooleanv( GL_COLOR_WRITEMASK, mask );
++					glGetFloatv( GL_COLOR_CLEAR_VALUE, clear );
++					glDisable( GL_SCISSOR_TEST );
++					glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
++					glClearColor( 0, 0, 0, 1 );
++					glClear( GL_COLOR_BUFFER_BIT );
++					glClearColor( clear[0], clear[1], clear[2], clear[3] );
++					glColorMask( mask[0], mask[1], mask[2], mask[3] );
++					if ( scissor )
++						glEnable( GL_SCISSOR_TEST );
++					dstxmin = fitX;
++					dstymin = fitY;
++					dstxmax = fitX + fitWidth;
++					dstymax = fitY + fitHeight;
++				}
++			}
++#endif
+ 
+ 			if (gl_blit_halfx.GetInt())
+ 			{
+@@ -1519,6 +1582,8 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
+ #ifdef OSX
+ 		m_nMouseGameWidth = 0;
+ 		m_nMouseGameHeight = 0;
++		m_flMouseXOffset = 0.0f;
++		m_flMouseYOffset = 0.0f;
+ #endif
+ 	}
+ 
+@@ -1581,8 +1646,19 @@ void CSDLMgr::UpdateMouseScale()
+ 	SDL_GetWindowSize( m_Window, &width, &height );
+ 	if ( width <= 0 || height <= 0 )
+ 		return;
+-	const float flX = ( float )m_nMouseGameWidth / ( float )width;
+-	const float flY = ( float )m_nMouseGameHeight / ( float )height;
++	float flX = ( float )m_nMouseGameWidth / ( float )width;
++	float flY = ( float )m_nMouseGameHeight / ( float )height;
++	// a picture of another shape than the window is shown whole with black bars (SourceFitPicture): one scale for
++	// both axes, and the bars before it
++	int fitX, fitY, fitWidth, fitHeight;
++	SourceFitPicture( m_nMouseGameWidth, m_nMouseGameHeight, width, height, fitX, fitY, fitWidth, fitHeight );
++	float flXOffset = 0.0f, flYOffset = 0.0f;
++	if ( fitWidth != width || fitHeight != height )
++	{
++		flX = flY = MAX( flX, flY );
++		flXOffset = ( width - m_nMouseGameWidth / flX ) * 0.5f;
++		flYOffset = ( height - m_nMouseGameHeight / flY ) * 0.5f;
++	}
+ 	static int s_nLoggedSize[4];	// game and window size in the last line printed
+ 	if ( s_nLoggedSize[0] != m_nMouseGameWidth || s_nLoggedSize[1] != m_nMouseGameHeight ||
+ 		 s_nLoggedSize[2] != width || s_nLoggedSize[3] != height )
+@@ -1594,11 +1670,13 @@ void CSDLMgr::UpdateMouseScale()
+ 		SDL_DisplayMode mode;
+ 		if ( SDL_GetDesktopDisplayMode( sdl_displayindex.GetInt(), &mode ) != 0 )
+ 			mode.w = mode.h = 0;
+-		Msg( "Source mouse: game %dx%d over a %dx%d window (desktop %dx%d), scale %.4f x %.4f\n",
+-			m_nMouseGameWidth, m_nMouseGameHeight, width, height, mode.w, mode.h, flX, flY );
++		Msg( "Source mouse: game %dx%d over a %dx%d window (desktop %dx%d), scale %.4f x %.4f, bars %.1f x %.1f\n",
++			m_nMouseGameWidth, m_nMouseGameHeight, width, height, mode.w, mode.h, flX, flY, flXOffset, flYOffset );
+ 	}
+ 	m_flMouseXScale = flX;
+ 	m_flMouseYScale = flY;
++	m_flMouseXOffset = flXOffset;
++	m_flMouseYOffset = flYOffset;
+ }
+ #endif
+ 
+@@ -1861,8 +1939,13 @@ void CSDLMgr::PumpWindowsMessageLoop()
+ #ifdef OSX
+ 				UpdateMouseScale();
+ #endif
++#ifdef OSX
++				theEvent.m_MousePos[0] = SourceMouseToGame( event.motion.x, m_flMouseXOffset, m_flMouseXScale, m_nMouseGameWidth );
++				theEvent.m_MousePos[1] = SourceMouseToGame( event.motion.y, m_flMouseYOffset, m_flMouseYScale, m_nMouseGameHeight );
++#else
+ 				theEvent.m_MousePos[0] = event.motion.x * m_flMouseXScale;
+ 				theEvent.m_MousePos[1] = event.motion.y * m_flMouseYScale;
++#endif
+ 				theEvent.m_MouseButtonFlags = m_mouseButtons;
+ 				PostEvent( theEvent );
+ 				break;
+@@ -1940,8 +2023,13 @@ void CSDLMgr::PumpWindowsMessageLoop()
+ #ifdef OSX
+ 				UpdateMouseScale();
+ #endif
++#ifdef OSX
++				theEvent.m_MousePos[0] = SourceMouseToGame( event.button.x, m_flMouseXOffset, m_flMouseXScale, m_nMouseGameWidth );
++				theEvent.m_MousePos[1] = SourceMouseToGame( event.button.y, m_flMouseYOffset, m_flMouseYScale, m_nMouseGameHeight );
++#else
+ 				theEvent.m_MousePos[0] = event.button.x * m_flMouseXScale;
+ 				theEvent.m_MousePos[1] = event.button.y * m_flMouseYScale;
++#endif
+ 				theEvent.m_MouseButtonFlags = m_mouseButtons;
+ 				theEvent.m_nMouseClickCount = bDoublePress ? 2 : 1;
+ 				theEvent.m_MouseButton = cocoaButton;
+diff --git a/gameui/OptionsSubVideo.cpp b/gameui/OptionsSubVideo.cpp
+index af7899e..0535e19 100644
+--- a/gameui/OptionsSubVideo.cpp
++++ b/gameui/OptionsSubVideo.cpp
+@@ -1582,6 +1582,12 @@ void COptionsSubVideo::OnApplyChanges()
+ 			}
+ 		}
+ 
++#if defined( OSX )
++		// with -source-retina a fullscreen size goes as chosen; a shape other than the screen's is shown
++		// with black bars (appframework/glmrendererinfo_osx.mm lists every common size of 4:3, 16:9 and 16:10).
++		// The display bounds here are in points, so this would also bend every size to the points' shape.
++		if ( !CommandLine()->FindParm( "-source-retina" ) )
++#endif
+ 		if ( !SDL_GetDisplayBounds( displayIndexTarget, &rect ) )
+ 		{
+ 			// If we are going non-native fullscreen, tweak the resolution to have the same aspect ratio as the display.

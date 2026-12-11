@@ -1,0 +1,97 @@
+diff --git a/game/client/viewpostprocess.cpp b/game/client/viewpostprocess.cpp
+index 6048209..75a9d2b 100644
+--- a/game/client/viewpostprocess.cpp
++++ b/game/client/viewpostprocess.cpp
+@@ -5,6 +5,7 @@
+ //===========================================================================
+ 
+ #include "cbase.h"
++#include "tier0/icommandline.h"
+ 
+ #include "materialsystem/imaterialsystem.h"
+ #include "materialsystem/itexture.h"
+@@ -44,6 +45,9 @@ ConVar mat_bloomamount_rate( "mat_bloomamount_rate", "0.05f", FCVAR_CHEAT );
+ static ConVar debug_postproc( "mat_debug_postprocessing_effects", "0", FCVAR_NONE, "0 = off, 1 = show post-processing passes in quadrants of the screen, 2 = only apply post-processing to the centre of the screen" );
+ static ConVar split_postproc( "mat_debug_process_halfscreen", "0", FCVAR_CHEAT );
+ static ConVar mat_postprocessing_combine( "mat_postprocessing_combine", "1", FCVAR_NONE, "Combine bloom, software anti-aliasing and color correction into one post-processing pass" );
++// Sample spacing for the HDR exposure meter. The game and bloom still render at their selected resolutions.
++static ConVar mat_metal_meter_stride( "mat_metal_meter_stride", "4", 0,
++    "Metal auto-exposure sample spacing in pixels (1 for every pixel).", true, 1, true, 4 );
+ static ConVar mat_dynamic_tonemapping( "mat_dynamic_tonemapping", "1", FCVAR_CHEAT );
+ static ConVar mat_show_ab_hdr( "mat_show_ab_hdr", "0" );
+ static ConVar mat_tonemapping_occlusion_use_stencil( "mat_tonemapping_occlusion_use_stencil", "0" );
+@@ -400,6 +404,7 @@ public:
+ 	int m_frame_queued;										// when this query was last queued
+ 	int m_npixels;										   // # of pixels this histogram represents
+ 	int m_npixels_in_range;
++	double m_queryPixelWeight; // Area represented by one sample of the outstanding query.
+ 	float m_min_lum, m_max_lum;					 // the luminance range this entry was queried with
+ 	float m_minx, m_miny, m_maxx, m_maxy;				// range is 0..1 in fractions of the screen
+ 
+@@ -487,13 +492,50 @@ void CHistogram_entry_t::IssueQuery( int frm_num )
+ 	scry_min += skip_edgey;
+ 	scrx_max -= skip_edgex;
+ 	scry_max -= skip_edgey;
+-	pRenderContext->DrawScreenSpaceRectangle( test_mat,
+-											  scrx_min, scry_min,
+-											  1 + scrx_max - scrx_min,
+-											  1 + scry_max - scry_min,
+-											  scrx_min, scry_min,
+-											  scrx_max, scry_max,
+-											  dest_width, dest_height);
++	const int width = 1 + scrx_max - scrx_min;
++	const int height = 1 + scry_max - scry_min;
++	int sampleWidth = width, sampleHeight = height;
++	int drawX = scrx_min, drawY = scry_min;
++	int firstTexelX = scrx_min, firstTexelY = scry_min;
++	int lastTexelX = scrx_max, lastTexelY = scry_max;
++	m_queryPixelWeight = 1.0;
++
++	// The stock luminance shader only counts visible samples. Keep the full query when stencil
++	// is in use, on offset views, and when a replacement material can write to the picture.
++	static const bool metal = CommandLine()->FindParm( "-metal" ) != 0;
++	const int stride = mat_metal_meter_stride.GetInt();
++	ITexture *meterTarget = NULL;
++	if ( metal && stride > 1 && !xl && !yl && dest_width >= 1920 && width >= stride && height >= stride &&
++		 !mat_tonemapping_occlusion_use_stencil.GetBool() && !test_mat->IsErrorMaterial() )
++	{
++		IMaterialVar *disableColorWrites = test_mat->FindVar( "$disable_color_writes", NULL, false );
++		const char *shader = test_mat->GetShaderName();
++		IMaterialVar *pixelShader = test_mat->FindVar( "$pixshader", NULL, false );
++		if ( shader && (!Q_stricmp( shader, "screenspace_general_dx9" ) || !Q_stricmp( shader, "screenspace_general" )) &&
++			 pixelShader && !Q_stricmp( pixelShader->GetStringValue(), "luminance_compare_ps20" ) && disableColorWrites && disableColorWrites->GetIntValue() )
++		{
++			sampleWidth = width / stride;
++			sampleHeight = height / stride;
++			// Use whole source texels. Center the grid when a dimension is not divisible by the stride.
++			firstTexelX += (width - 1 - (sampleWidth - 1) * stride) / 2;
++			firstTexelY += (height - 1 - (sampleHeight - 1) * stride) / 2;
++			lastTexelX = firstTexelX + (sampleWidth - 1) * stride;
++			lastTexelY = firstTexelY + (sampleHeight - 1) * stride;
++			m_queryPixelWeight = (double(width) * height) / (double(sampleWidth) * sampleHeight);
++			// The next bloom draw uses this quarter-size target. The query writes no color or depth.
++			ITexture *bloomTarget = materials->FindTexture( "_rt_SmallFB0", TEXTURE_GROUP_RENDER_TARGET );
++			if ( bloomTarget && !bloomTarget->IsError() && sampleWidth <= bloomTarget->GetActualWidth() && sampleHeight <= bloomTarget->GetActualHeight() )
++			{
++				meterTarget = bloomTarget;
++				pRenderContext->PushRenderTargetAndViewport( meterTarget );
++				drawX = drawY = 0;
++			}
++		}
++	}
++	pRenderContext->DrawScreenSpaceRectangle( test_mat, drawX, drawY, sampleWidth, sampleHeight,
++		firstTexelX, firstTexelY, lastTexelX, lastTexelY, dest_width, dest_height );
++	if ( meterTarget )
++		pRenderContext->PopRenderTargetAndViewport();
+ 
+ 	if ( mat_tonemapping_occlusion_use_stencil.GetInt() )
+ 	{
+@@ -583,7 +625,7 @@ void CLuminanceHistogramSystem::Update( void )
+ 					if ( np !=- 1 ) 						// -1=query not finished. wait until
+ 						// next time
+ 					{
+-						CurHistogram[i].m_npixels_in_range = np;
++						CurHistogram[i].m_npixels_in_range = int( np * CurHistogram[i].m_queryPixelWeight + 0.5 );
+ 						// 						    if (mat_debug_autoexposure.GetInt())
+ 						// 								Warning("min=%f max=%f np = %d\n",CurHistogram[i].m_min_lum,CurHistogram[i].m_max_lum,np);
+ 						CurHistogram[i].m_state = HESTATE_QUERY_DONE;

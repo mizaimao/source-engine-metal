@@ -1,0 +1,17 @@
+diff --git a/public/jpeglib/jpeglib.h b/public/jpeglib/jpeglib.h
+index 5039d4b..4f87860 100644
+--- a/public/jpeglib/jpeglib.h
++++ b/public/jpeglib/jpeglib.h
+@@ -11,7 +11,11 @@
+  * and perhaps jerror.h if they want to know the exact error codes.
+  */
+ 
+-#ifndef JPEGLIB_H
++#if defined(OSX)
++#include <stddef.h>
++#include <stdio.h>
++#include <jpeglib.h>
++#elif !defined(JPEGLIB_H)
+ #define JPEGLIB_H
+ 
+ /*

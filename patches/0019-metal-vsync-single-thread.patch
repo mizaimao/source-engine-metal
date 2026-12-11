@@ -1,0 +1,30 @@
+diff --git a/materialsystem/cmaterialsystem.cpp b/materialsystem/cmaterialsystem.cpp
+index 1961b8f..8b2fa69 100644
+--- a/materialsystem/cmaterialsystem.cpp
++++ b/materialsystem/cmaterialsystem.cpp
+@@ -30,6 +30,10 @@
+ #include "xbox/xbox_win32stubs.h"
+ #endif
+ 
++#ifdef OSX
++#include <dlfcn.h>
++#endif
++
+ // NOTE: This must be the last file included!!!
+ #include "tier0/memdbgon.h"
+ 
+@@ -3680,6 +3684,14 @@ void CMaterialSystem::EndFrame( void )
+ 		m_bForcedSingleThreaded = false;
+ 	}
+ 
++#ifdef OSX
++	static bool ( *s_pfnSourceMetalSingleThread )() = ( bool ( * )() )dlsym( RTLD_DEFAULT, "SourceMetalSingleThread" );
++	if ( s_pfnSourceMetalSingleThread && s_pfnSourceMetalSingleThread() )
++	{
++		nextThreadMode = MATERIAL_SINGLE_THREADED;
++	}
++#endif
++
+ 	switch ( m_ThreadMode )
+ 	{
+ 	case MATERIAL_SINGLE_THREADED:

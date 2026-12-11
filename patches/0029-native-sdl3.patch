@@ -1,0 +1,1434 @@
+diff --git a/appframework/glmrendererinfo_osx.mm b/appframework/glmrendererinfo_osx.mm
+index 9f643c4..a3a2e31 100644
+--- a/appframework/glmrendererinfo_osx.mm
++++ b/appframework/glmrendererinfo_osx.mm
+@@ -1710,3 +1710,44 @@ void	GetDriverInfoString_NV( char *driverNameBuf, int driverNameBufLen )
+ 		(*m_modes)[i]->Dump(i);
+ 	}
+ }
++#ifdef SOURCE_SDL3
++#include <SDL3/SDL.h>
++// SDL3 removed window gamma ramps. Preserve the display's calibrated table while the game owns focus.
++namespace {
++struct SourceGammaState {
++	CGGammaValue wanted[3][256];
++	CGGammaValue original[3][4096];
++	uint32_t count;
++	CGDirectDisplayID display;
++	bool configured;
++} gammaState = {};
++}
++void SourceGammaFocus(SDL_Window *window, bool focused)
++{
++	NSWindow *ns = window ? (NSWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL) : nil;
++	CGDirectDisplayID display = focused && ns ? [[ns.screen.deviceDescription objectForKey:@"NSScreenNumber"] unsignedIntValue] : 0;
++	if (gammaState.display && display != gammaState.display)
++	{
++		CGSetDisplayTransferByTable(gammaState.display, gammaState.count, gammaState.original[0], gammaState.original[1], gammaState.original[2]);
++		gammaState.display = 0;
++	}
++	if (!gammaState.configured || !display) return;
++	if (!gammaState.display)
++	{
++		if (CGDisplayGammaTableCapacity(display) > 4096 ||
++		    CGGetDisplayTransferByTable(display, 4096, gammaState.original[0], gammaState.original[1], gammaState.original[2], &gammaState.count) != kCGErrorSuccess ||
++		    !gammaState.count) return;
++		gammaState.display = display;
++	}
++	CGSetDisplayTransferByTable(display, 256, gammaState.wanted[0], gammaState.wanted[1], gammaState.wanted[2]);
++}
++void SourceWindowGamma(SDL_Window *window, const Uint16 *red, const Uint16 *green, const Uint16 *blue)
++{
++	const Uint16 *channels[] = {red, green, blue};
++	for (int c = 0; c < 3; ++c)
++		for (int i = 0; i < 256; ++i)
++			gammaState.wanted[c][i] = channels[c][i] / 65535.f;
++	gammaState.configured = true;
++	SourceGammaFocus(window, window && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS));
++}
++#endif
+diff --git a/appframework/sdlmgr.cpp b/appframework/sdlmgr.cpp
+index c223a99..dc1c50b 100644
+--- a/appframework/sdlmgr.cpp
++++ b/appframework/sdlmgr.cpp
+@@ -5,8 +5,29 @@
+ //=============================================================================//
+ 
+ #ifdef USE_SDL
+-#include "SDL.h"
++#include "appframework/sdl_platform.h"
+ #include "SDL_opengl.h"
++#ifdef SOURCE_SDL3
++extern void SourceWindowGamma(SDL_Window *, const Uint16 *, const Uint16 *, const Uint16 *);
++extern void SourceGammaFocus(SDL_Window *, bool);
++#define SourceDrawableSize SDL_GetWindowSizeInPixels
++#define SourceGetGrab SDL_GetWindowMouseGrab
++#define SourceSetGrab SDL_SetWindowMouseGrab
++#define SourceCursorVisible SDL_CursorVisible
++#define SourceRelativeMouse SDL_GetWindowRelativeMouseMode
++#define SourceSetRelativeMouse SDL_SetWindowRelativeMouseMode
++#else
++#define SDL_EVENT_WINDOW_EXPOSED SDL_WINDOWEVENT_EXPOSED
++#define SDL_EVENT_WINDOW_FOCUS_GAINED SDL_WINDOWEVENT_FOCUS_GAINED
++#define SDL_EVENT_WINDOW_FOCUS_LOST SDL_WINDOWEVENT_FOCUS_LOST
++#define SDL_EVENT_WINDOW_MOUSE_LEAVE SDL_WINDOWEVENT_LEAVE
++#define SourceDrawableSize SDL_GL_GetDrawableSize
++#define SourceGetGrab SDL_GetWindowGrab
++#define SourceSetGrab SDL_SetWindowGrab
++#define SourceCursorVisible() SDL_ShowCursor(SDL_QUERY)
++#define SourceRelativeMouse(window) SDL_GetRelativeMouseMode()
++#define SourceSetRelativeMouse(window, enabled) SDL_SetRelativeMouseMode(enabled)
++#endif
+ #endif
+ 
+ #include "appframework/ilaunchermgr.h"
+@@ -217,7 +238,7 @@ void *VoidFnPtrLookup_GlMgr(const char *fn, bool &okay, const bool bRequired, vo
+ 	}
+ #elif defined( USE_SDL )
+ 	// SDL does the right thing, so we never need to use tier0 in this case.
+-	retval = SDL_GL_GetProcAddress(fn);
++	retval = (void *)SDL_GL_GetProcAddress(fn);
+ 	//printf("CDynamicFunctionOpenGL: SDL_GL_GetProcAddress(\"%s\") returned %p\n", fn, retval);
+ 	if ((retval == NULL) && (fallback != NULL))
+ 	{
+@@ -364,8 +385,11 @@ private:
+ 
+ 	bool m_WindowShownAndRaised;
+ 
+-	int m_nMouseXDelta;
+-	int m_nMouseYDelta;
++	double m_nMouseXDelta;
++	double m_nMouseYDelta;
++#ifdef SOURCE_SDL3
++	double m_wheelRemainder;
++#endif
+ 
+ 	int m_ScreenWidth;
+ 	int m_ScreenHeight;
+@@ -409,8 +433,8 @@ private:
+ 
+ 	bool m_bGotMouseButtonDown;
+ 	Uint32 m_MouseButtonDownTimeStamp;
+-	int m_MouseButtonDownX;
+-	int m_MouseButtonDownY;
++	float m_MouseButtonDownX;
++	float m_MouseButtonDownY;
+ 
+ 	bool m_bResetVsync;
+ 	int m_nFramesToSkip;
+@@ -438,7 +462,7 @@ static void sdl_displayindex_changed( IConVar *pConVar, const char *pOldString,
+ ConVar sdl_displayindex( "sdl_displayindex", "0", FCVAR_HIDDEN, "SDL fullscreen display index.", sdl_displayindex_changed );
+ static void sdl_displayindex_changed( IConVar *pConVar, const char *pOldString, float flOldValue )
+ {
+-	int NumVideoDisplays = SDL_GetNumVideoDisplays();
++	int NumVideoDisplays = SourceDisplayCount();
+ 
+ 	if ( ( sdl_displayindex.GetInt() < 0 ) || ( sdl_displayindex.GetInt() >= NumVideoDisplays ) )
+ 	{
+@@ -457,11 +481,11 @@ static int GetLargestDisplaySize( int& Width, int& Height )
+ 	Width = 640;
+ 	Height = 480;
+ 
+-	for ( int i = 0; i < SDL_GetNumVideoDisplays(); i++ )
++	for ( int i = 0; i < SourceDisplayCount(); i++ )
+ 	{
+ 		SDL_Rect rect = { 0, 0, 0, 0 };
+ 
+-		SDL_GetDisplayBounds( i, &rect );
++		SourceDisplayBounds( i, &rect );
+ 
+ 		if ( ( rect.w > Width ) || ( ( rect.w == Width ) && ( rect.h > Height ) ) )
+ 		{
+@@ -478,7 +502,7 @@ static int GetLargestDisplaySize( int& Width, int& Height )
+ #ifdef OSX
+ 
+ // A position in the window (points) in the game's pixels, past the black bars, inside the picture.
+-static int SourceMouseToGame( int window, float offset, float scale, int size )
++static int SourceMouseToGame( float window, float offset, float scale, int size )
+ {
+ 	int game = ( int )( ( window - offset ) * scale );
+ 	if ( size > 0 )
+@@ -520,15 +544,15 @@ CON_COMMAND( grab_window, "grab/ungrab window." )
+ 		}
+ 		else
+ 		{
+-			bGrab = SDL_GetWindowGrab( pWindow ) ? SDL_FALSE : SDL_TRUE;
++			bGrab = SourceGetGrab( pWindow ) ? SDL_FALSE : SDL_TRUE;
+ 		}
+ 
+ 		g_pLauncherMgr->SetForbidMouseGrab( !bGrab );
+ 
+-		if ( bGrab != SDL_GetWindowGrab( pWindow ) )
++		if ( bGrab != SourceGetGrab( pWindow ) )
+ 		{
+ 			Msg( "SetWindowGrab( %s )\n", bGrab ? "true" : "false" );
+-			SDL_SetWindowGrab( pWindow, bGrab );
++			SourceSetGrab( pWindow, bGrab );
+ 
+ 			// force non-fullscreen windows to the foreground if grabbed, so you can't
+ 			//  get your mouse locked to something in the background.
+@@ -555,7 +579,7 @@ InitReturnVal_t CSDLMgr::Init()
+ 
+ 	if (!SDL_WasInit(SDL_INIT_VIDEO))
+ 	{
+-		if (SDL_Init(SDL_INIT_VIDEO) == -1)
++		if (!SourceSDLSucceeded(SDL_Init(SDL_INIT_VIDEO)))
+ 			Error( "SDL_Init(SDL_INIT_VIDEO) failed: %s", SDL_GetError() );
+ 
+ #if defined( DX_TO_GL_ABSTRACTION )
+@@ -565,9 +589,9 @@ InitReturnVal_t CSDLMgr::Init()
+ 		}
+ 
+ #if defined( TOGLES )
+-		if (SDL_GL_LoadLibrary("libGLESv3.so") == -1)
++		if (!SourceSDLSucceeded(SDL_GL_LoadLibrary("libGLESv3.so")))
+ #else
+-		if (SDL_GL_LoadLibrary(NULL) == -1)
++		if (!SourceSDLSucceeded(SDL_GL_LoadLibrary(NULL)))
+ #endif
+ 			Error( "SDL_GL_LoadLibrary(NULL) failed: %s", SDL_GetError() );
+ #endif
+@@ -603,6 +627,9 @@ InitReturnVal_t CSDLMgr::Init()
+ 	m_Window = NULL;
+ 	m_bFullScreen = false;
+ 	m_SizeWindowFullScreenState = false;
++#ifdef SOURCE_SDL3
++	m_wheelRemainder = 0;
++#endif
+ 	m_nMouseXDelta = 0;
+ 	m_nMouseYDelta = 0;
+ 	m_ScreenWidth = 0;
+@@ -871,10 +898,18 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height
+ 		flags |= SDL_WINDOW_ALLOW_HIGHDPI;
+ #endif
+ #endif
++#ifdef SOURCE_SDL3
++	m_Window = SDL_CreateWindow(pTitle, width, height, flags);
++	if (m_Window) SDL_SetWindowPosition(m_Window, x, y);
++#else
+ 	m_Window = SDL_CreateWindow( pTitle, x, y, width, height, flags );
++#endif
+ 
+ 	if (m_Window == NULL)
+ 		Error( "Failed to create SDL window: %s", SDL_GetError() );
++#ifdef SOURCE_SDL3
++	SDL_StartTextInput(m_Window);
++#endif
+ 	SetAssertDialogParent( m_Window );
+ 
+ #ifdef OSX
+@@ -1019,7 +1054,7 @@ void CSDLMgr::DeleteContext( PseudoGLContextPtr hContext )
+ 	{
+ 		if ( m_Window )
+ 		{
+-			SDL_GL_MakeCurrent(m_Window, hContext);
++			SDL_GL_MakeCurrent(m_Window, (SDL_GLContext)hContext);
+ 		}
+ 		SDL_GL_DeleteContext((SDL_GLContext) hContext);
+ 	}
+@@ -1030,7 +1065,7 @@ bool CSDLMgr::MakeContextCurrent( PseudoGLContextPtr hContext )
+ 	SDLAPP_FUNC;
+ 
+ 	// We only ever have one GL context on Linux at the moment, so don't spam these calls.
+-	return SDL_GL_MakeCurrent(m_Window, (SDL_GLContext)hContext ) == 0;
++	return SourceSDLSucceeded(SDL_GL_MakeCurrent(m_Window, (SDL_GLContext)hContext ));
+ }
+ 
+ #endif // DX_TO_GL_ABSTRACTION
+@@ -1224,10 +1259,10 @@ void CSDLMgr::OnFrameRendered()
+ 			bRelativeMouseMode = SDL_FALSE;
+ 		}
+ 
+-		SDL_SetWindowGrab( m_Window, bWindowGrab );
+-		SDL_SetRelativeMouseMode( bRelativeMouseMode );
++		SourceSetGrab( m_Window, bWindowGrab );
++		SourceSetRelativeMouse(m_Window, bRelativeMouseMode);
+ 
+-		SDL_ShowCursor( m_bCursorVisible ? 1 : 0 );
++		SourceShowCursor(m_bCursorVisible);
+ 
+ 		// force non-fullscreen windows to the foreground if grabbed, so you can't get your mouse locked to something in the background.
+ 		// Only when the grab starts: the cursor code hides the cursor every frame, and on macOS each raise
+@@ -1351,7 +1386,7 @@ void CSDLMgr::ShowPixels( CShowPixelsParams *params )
+ 			int dstxmax = 0;
+ 			int dstymax = 0;
+ 
+-			SDL_GL_GetDrawableSize(m_Window, &dstxmax, &dstymax);
++			SourceDrawableSize(m_Window, &dstxmax, &dstymax);
+ #ifdef OSX
+ 			{
+ 				// a picture of another shape than the window is shown whole with black bars
+@@ -1550,19 +1585,22 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
+ {
+ 	SDLAPP_FUNC;
+ 
+-	SDL_DisplayMode mode;
++	SDL_DisplayMode mode = {};
+ 	int displayIndex = sdl_displayindex.GetInt();
+ 
+ 	if ( bFullScreen )
+ 	{
+-		if ( SDL_GetDesktopDisplayMode( displayIndex, &mode ) != 0 )
++		if ( SourceDisplayMode( displayIndex, &mode ) != 0 )
+ 		{
+-			Assert( 0 );
+-			SDL_GetDesktopDisplayMode( 0, &mode );
++			displayIndex = 0;
++			if (SourceDisplayMode(0, &mode) != 0) return;
+ 		}
+ 
++#ifndef SOURCE_SDL3
+ 		mode.format = (Uint32)SDL_PIXELFORMAT_RGBX8888;
++#endif
+ 
++		if (mode.w <= 0 || mode.h <= 0) return;
+ 		m_flMouseXScale = ( float )nWidth / ( float )mode.w;
+ 		m_flMouseYScale = ( float )nHeight / ( float )mode.h;
+ #ifdef OSX
+@@ -1572,11 +1610,13 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
+ 	}
+ 	else
+ 	{
++#ifndef SOURCE_SDL3
+ 		mode.format = ( Uint32 )SDL_PIXELFORMAT_RGBX8888;
+ 		mode.refresh_rate = 0;
+ 		mode.w = nWidth;
+ 		mode.h = nHeight;
+ 		mode.driverdata = 0;
++#endif
+ 		m_flMouseXScale = 1.0f;
+ 		m_flMouseYScale = 1.0f;
+ #ifdef OSX
+@@ -1587,7 +1627,11 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
+ #endif
+ 	}
+ 
++#ifdef SOURCE_SDL3
++	SDL_SetWindowFullscreenMode(m_Window, NULL); // Desktop fullscreen
++#else
+ 	SDL_SetWindowDisplayMode( m_Window, &mode );
++#endif
+ 
+ 	if ( ( m_bFullScreen != bFullScreen ) ||
+ 		 ( bFullScreen && ( sdl_displayindex_fullscreen.GetInt() != displayIndex ) ) )
+@@ -1598,11 +1642,11 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
+ 			int y = 0;
+ 
+ 			// If we have more than one display, center the window in the one we've been assigned to.
+-			if ( SDL_GetNumVideoDisplays() > 1 )
++			if ( SourceDisplayCount() > 1 )
+ 			{
+ 				SDL_Rect rect = { 0, 0, 0, 0 };
+ 
+-				SDL_GetDisplayBounds( displayIndex, &rect );
++				SourceDisplayBounds( displayIndex, &rect );
+ 
+ 				x = rect.x;
+ 				y = rect.y;
+@@ -1627,7 +1671,15 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
+ 			sdl_displayindex_fullscreen.SetValue( -1 );
+ 		}
+ 
++#ifdef SOURCE_SDL3
++		if (!SDL_SetWindowFullscreen(m_Window, bFullScreen) || !SDL_SyncWindow(m_Window))
++		{
++			Warning("Fullscreen transition failed: %s\n", SDL_GetError());
++			return;
++		}
++#else
+ 		SDL_SetWindowFullscreen( m_Window, bFullScreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0 );
++#endif
+ 
+ 		m_bFullScreen = bFullScreen;
+ 	}
+@@ -1667,8 +1719,8 @@ void CSDLMgr::UpdateMouseScale()
+ 		s_nLoggedSize[1] = m_nMouseGameHeight;
+ 		s_nLoggedSize[2] = width;
+ 		s_nLoggedSize[3] = height;
+-		SDL_DisplayMode mode;
+-		if ( SDL_GetDesktopDisplayMode( sdl_displayindex.GetInt(), &mode ) != 0 )
++		SDL_DisplayMode mode = {};
++		if ( SourceDisplayMode( sdl_displayindex.GetInt(), &mode ) != 0 )
+ 			mode.w = mode.h = 0;
+ 		Msg( "Source mouse: game %dx%d over a %dx%d window (desktop %dx%d), scale %.4f x %.4f, bars %.1f x %.1f\n",
+ 			m_nMouseGameWidth, m_nMouseGameHeight, width, height, mode.w, mode.h, flX, flY, flXOffset, flYOffset );
+@@ -1735,12 +1787,19 @@ void CSDLMgr::SizeWindow( int width, int tall )
+ // key input handler
+ void CSDLMgr::handleKeyInput( const SDL_Event &event )
+ {
++#ifdef SOURCE_SDL3
++	const SDL_Keycode keycode = event.key.key;
++	const SDL_Scancode scancode = event.key.scancode;
++#else
++	const SDL_Keycode keycode = event.key.keysym.sym;
++	const SDL_Scancode scancode = event.key.keysym.scancode;
++#endif
+ 	SDLAPP_FUNC;
+ 
+ 	Assert( ( event.type == SDL_KEYDOWN ) || ( event.type == SDL_KEYUP ) );
+ 
+ #ifdef OSX
+-	if ( event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_TAB &&
++	if ( event.type == SDL_KEYDOWN && keycode == SDLK_TAB &&
+ 	     SDL_GetModState()&KMOD_GUI && CommandLine()->FindParm( "-exclusivefs" ) )
+ 	{
+ 		// If we're in exclusive fullscreen mode, and they command-tab, handle
+@@ -1754,7 +1813,7 @@ void CSDLMgr::handleKeyInput( const SDL_Event &event )
+ 	// !!! FIXME: we should be getting text input from a different event...
+ 	CCocoaEvent theEvent;
+ 	theEvent.m_EventType = ( bPressed ) ? CocoaEvent_KeyDown : CocoaEvent_KeyUp;
+-	theEvent.m_VirtualKeyCode = event.key.keysym.scancode;
++	theEvent.m_VirtualKeyCode = scancode;
+ 	theEvent.m_UnicodeKey = 0;
+ 	theEvent.m_UnicodeKeyUnmodified = 0;
+ 
+@@ -1762,7 +1821,7 @@ void CSDLMgr::handleKeyInput( const SDL_Event &event )
+ 	// calculate the scancode.
+ 	if ( CommandLine()->FindParm( "-nonqwerty" ) )
+ 	{
+-		const char* keyname = SDL_GetKeyName( event.key.keysym.sym );
++		const char* keyname = SDL_GetKeyName( keycode );
+ 		if ( keyname != NULL && strlen( keyname ) == 1) {
+ 			const char c = *keyname;
+ 			if ( c >= 'A' && c <= 'Z' )
+@@ -1807,7 +1866,7 @@ void CSDLMgr::handleKeyInput( const SDL_Event &event )
+ 	//bool bDropKey = false;
+ 	if (bPressed)
+ 	{
+-		switch (event.key.keysym.sym)
++		switch (keycode)
+ 		{
+ 			KEYSYMCASE(CAPSLOCK,,|=,KEY_CAPSLOCK);
+ 			KEYSYMCASE(SHIFT,R,|=,KEY_RSHIFT);
+@@ -1823,7 +1882,7 @@ void CSDLMgr::handleKeyInput( const SDL_Event &event )
+ 	}
+ 	else
+ 	{
+-		switch (event.key.keysym.sym)
++		switch (keycode)
+ 		{
+ 			KEYSYMCASE(CAPSLOCK,,&= ~,KEY_CAPSLOCK);
+ 			KEYSYMCASE(SHIFT,R,&= ~,KEY_RSHIFT);
+@@ -1859,10 +1918,10 @@ void CSDLMgr::handleKeyInput( const SDL_Event &event )
+ 
+ #if GLMDEBUG
+ 	bool bIsShifted = ( ((theEvent.m_ModifierKeyMask & (1<<eCapsLockKey))!=0) || ((theEvent.m_ModifierKeyMask & (1<<eShiftKey))!=0) );
+-	theEvent.m_UnicodeKeyUnmodified = event.key.keysym.sym;
++	theEvent.m_UnicodeKeyUnmodified = keycode;
+ 	if ( bIsShifted )
+ 	{
+-		switch ( event.key.keysym.sym )
++		switch ( keycode )
+ 		{
+ 			case '[':
+ 				theEvent.m_UnicodeKeyUnmodified = '{';
+@@ -1892,7 +1951,7 @@ void CSDLMgr::PumpWindowsMessageLoop()
+ 
+ 	SDL_Event event;
+ 	int nEventsProcessed = 0;
+-	while ( SDL_PollEvent(&event) && nEventsProcessed < 100 )
++	while ( nEventsProcessed < 100 && SDL_PollEvent(&event) )
+ 	{
+ 		nEventsProcessed++;
+ 
+@@ -1997,21 +2056,26 @@ void CSDLMgr::PumpWindowsMessageLoop()
+ 				else
+ 					m_mouseButtons &= ~cocoaButton;
+ 
++#ifdef SOURCE_SDL3
++				const Uint32 timestamp = (Uint32)SDL_NS_TO_MS(event.button.timestamp);
++#else
++				const Uint32 timestamp = event.button.timestamp;
++#endif
+ 				bool bDoublePress = false;
+ 
+ 				if ( bPressed )
+ 				{
+ 					if ( m_bGotMouseButtonDown &&
+-						 ( (int)( event.button.timestamp - m_MouseButtonDownTimeStamp ) <= sdl_double_click_time.GetInt() ) &&
+-						 ( abs( event.button.x - m_MouseButtonDownX ) <= sdl_double_click_size.GetInt() ) &&
+-						 ( abs( event.button.y - m_MouseButtonDownY ) <= sdl_double_click_size.GetInt() ) )
++						 ( timestamp - m_MouseButtonDownTimeStamp <= (Uint32)MAX(0, sdl_double_click_time.GetInt()) ) &&
++						 ( fabs( event.button.x - m_MouseButtonDownX ) <= sdl_double_click_size.GetInt() ) &&
++						 ( fabs( event.button.y - m_MouseButtonDownY ) <= sdl_double_click_size.GetInt() ) )
+ 					{
+ 						bDoublePress = true;
+ 						m_bGotMouseButtonDown = false;
+ 					}
+ 					else
+ 					{
+-						m_MouseButtonDownTimeStamp = event.button.timestamp;
++						m_MouseButtonDownTimeStamp = timestamp;
+ 						m_MouseButtonDownX = event.button.x;
+ 						m_MouseButtonDownY = event.button.y;
+ 						m_bGotMouseButtonDown = true;
+@@ -2040,11 +2104,17 @@ void CSDLMgr::PumpWindowsMessageLoop()
+ 
+ 			case SDL_MOUSEWHEEL:
+ 			{
+-				if ( event.wheel.y )
++#ifdef SOURCE_SDL3
++				m_wheelRemainder += event.wheel.y;
++				const int scroll = (int)m_wheelRemainder;
++				m_wheelRemainder -= scroll;
++#else
++				const int scroll = event.wheel.y;
++#endif
++				if (scroll)
+ 				{
+ 					CCocoaEvent theEvent;
+ 					theEvent.m_EventType = CocoaEvent_MouseScroll;
+-					const int scroll = event.wheel.y;
+ 					theEvent.m_MousePos[0] = scroll;
+ 					theEvent.m_MousePos[1] = scroll;
+ 					PostEvent( theEvent );
+@@ -2052,10 +2122,25 @@ void CSDLMgr::PumpWindowsMessageLoop()
+ 				break;
+ 			}
+ 
++#ifdef SOURCE_SDL3
++			case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
++				SourceGammaFocus(m_Window, m_bHasFocus);
++				// Also refresh input scaling after a display move.
++			case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
++			case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
++				UpdateMouseScale();
++				break;
++			case SDL_EVENT_WINDOW_EXPOSED:
++			case SDL_EVENT_WINDOW_FOCUS_GAINED:
++			case SDL_EVENT_WINDOW_FOCUS_LOST:
++			case SDL_EVENT_WINDOW_MOUSE_LEAVE:
++				switch (event.type)
++#else
+ 			case SDL_WINDOWEVENT:
+ 				switch (event.window.event)
++#endif
+ 				{
+-					case SDL_WINDOWEVENT_EXPOSED:
++					case SDL_EVENT_WINDOW_EXPOSED:
+ 					{
+ 						/*if ( ev.xexpose.count > 0 )
+ 							break; // multiple expose events queued
+@@ -2066,28 +2151,34 @@ void CSDLMgr::PumpWindowsMessageLoop()
+ 						m_mapSentInvalidate.RemoveAll();*/
+ 						break;
+ 					}
+-					case SDL_WINDOWEVENT_FOCUS_GAINED:
++					case SDL_EVENT_WINDOW_FOCUS_GAINED:
+ 					{
+ 						m_bResetVsync = true; m_nFramesToSkip = 3;
+ 						m_bHasFocus = true;
+-						SDL_ShowCursor( m_bCursorVisible ? 1 : 0 );
++#ifdef SOURCE_SDL3
++						SourceGammaFocus(m_Window, m_bHasFocus);
++#endif
++						SourceShowCursor(m_bCursorVisible);
+ 						CCocoaEvent theEvent;
+ 						theEvent.m_EventType = CocoaEvent_AppActivate;
+ 						theEvent.m_ModifierKeyMask = 1;
+ 						PostEvent( theEvent );
+ 						break;
+ 					}
+-					case SDL_WINDOWEVENT_FOCUS_LOST:
++					case SDL_EVENT_WINDOW_FOCUS_LOST:
+ 					{
+ 						m_bHasFocus = false;
+-						SDL_ShowCursor(1);
++#ifdef SOURCE_SDL3
++						SourceGammaFocus(m_Window, m_bHasFocus);
++#endif
++						SourceShowCursor(true);
+ 						CCocoaEvent theEvent;
+ 						theEvent.m_EventType = CocoaEvent_AppActivate;
+ 						theEvent.m_ModifierKeyMask = 0;
+ 						PostEvent( theEvent );
+ 						break;
+ 					}
+-					case SDL_WINDOWEVENT_LEAVE:
++					case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+ 					{
+ 						if ( !IsWindows() && !m_bRawInput && !m_bCursorVisible && m_bHasFocus )
+ 						{
+@@ -2109,10 +2200,15 @@ void CSDLMgr::PumpWindowsMessageLoop()
+ 
+ 			case SDL_TEXTINPUT:
+ 			{
+-				char *text = event.text.text;
++				const char *text = event.text.text;
+ 
+ 				if ( text && text[ 0 ] )
+ 				{
++#ifdef SOURCE_SDL3
++					while (*text)
++					{
++						wchar_t ch = (wchar_t)SDL_StepUTF8(&text, NULL);
++#else
+ 					wchar_t WBuf[ SDL_TEXTINPUTEVENT_TEXT_SIZE + 1 ];
+ 					WBuf[ 0 ] = 0;
+ 					V_UTF8ToUnicode( text, WBuf, sizeof( WBuf ) );
+@@ -2120,6 +2216,7 @@ void CSDLMgr::PumpWindowsMessageLoop()
+ 					for ( int i = 0; i < SDL_TEXTINPUTEVENT_TEXT_SIZE; i++ )
+ 					{
+ 						wchar_t ch = WBuf[ i ];
++#endif
+ 						if ( ch == '\0' )
+ 							break;
+ 
+@@ -2202,7 +2299,10 @@ void CSDLMgr::DecWindowRefCount()
+ #endif // DX_TO_GL_ABSTRACTION
+ 
+ 		SDL_SetWindowFullscreen(m_Window, SDL_FALSE);  // just in case.
+-		SDL_SetWindowGrab(m_Window, SDL_FALSE);  // just in case.
++		SourceSetGrab(m_Window, SDL_FALSE);  // just in case.
++#ifdef SOURCE_SDL3
++		SourceGammaFocus(m_Window, false);
++#endif
+ 		SDL_DestroyWindow(m_Window);
+ 		m_Window = NULL;
+ 		SetAssertDialogParent( NULL );
+@@ -2238,14 +2338,15 @@ void CSDLMgr::GetMouseDelta( int &x, int &y, bool bIgnoreNextMouseDelta )
+ 	x = m_nMouseXDelta;
+ 	y = m_nMouseYDelta;
+ 
+-	m_nMouseXDelta = m_nMouseYDelta = 0;
++	m_nMouseXDelta -= x;
++	m_nMouseYDelta -= y;
+ }
+ 
+ //  Returns the resolution of the nth display. 0 is the default display.
+ //
+ void CSDLMgr::GetNativeDisplayInfo( int nDisplay, uint &nWidth, uint &nHeight, uint &nRefreshHz )
+ {
+-	SDL_DisplayMode mode;
++	SDL_DisplayMode mode = {};
+ 
+ 	if ( nDisplay == -1 )
+ 	{
+@@ -2263,10 +2364,10 @@ void CSDLMgr::GetNativeDisplayInfo( int nDisplay, uint &nWidth, uint &nHeight, u
+ 		}
+ 	}
+ 
+-	if ( SDL_GetDesktopDisplayMode( nDisplay, &mode ) != 0 )
++	if ( SourceDisplayMode( nDisplay, &mode ) != 0 )
+ 	{
+ 		Assert( 0 );
+-		SDL_GetDesktopDisplayMode( 0, &mode );
++		SourceDisplayMode( 0, &mode );
+ 	}
+ 
+ 	nRefreshHz = mode.refresh_rate;
+@@ -2297,7 +2398,7 @@ void CSDLMgr::DisplayedSize( uint &width, uint &height )
+ 
+ 	int w, h;
+ #if defined( DX_TO_GL_ABSTRACTION )
+-	SDL_GL_GetDrawableSize(m_Window, &w, &h);
++	SourceDrawableSize(m_Window, &w, &h);
+ #else
+ 	SDL_GetWindowSize(m_Window, &w, &h);
+ #endif
+@@ -2321,6 +2422,9 @@ void CSDLMgr::WaitUntilUserInput( int msSleepTime )
+ 
+ void CSDLMgr::SetGammaRamp( const uint16 *pRed, const uint16 *pGreen, const uint16 *pBlue )
+ {
++#ifdef SOURCE_SDL3
++	SourceWindowGamma(m_Window, pRed, pGreen, pBlue);
++#else
+ 	if ( m_Window )
+ 	{
+ 		int nResult = SDL_SetWindowGammaRamp( m_Window, pRed, pGreen, pBlue );
+@@ -2330,6 +2434,7 @@ void CSDLMgr::SetGammaRamp( const uint16 *pRed, const uint16 *pGreen, const uint
+ 			ConMsg( "SDL_SetWindowGammaRamp failed: %d\n", nResult );
+ 		}
+ 	}
++#endif
+ }
+ 
+ //===============================================================================
+diff --git a/engine/audio/voice_record_sdl.cpp b/engine/audio/voice_record_sdl.cpp
+index 142a8f4..531477b 100644
+--- a/engine/audio/voice_record_sdl.cpp
++++ b/engine/audio/voice_record_sdl.cpp
+@@ -17,7 +17,41 @@
+ #include <assert.h>
+ #include <SDL_audio.h>
+ 
++#ifdef SOURCE_SDL3
++class VoiceRecord_SDL : public IVoiceRecord
++{
++public:
++	VoiceRecord_SDL() : stream(NULL), rate(0) {}
++	void Release() { RecordStop(); delete this; }
++	bool Init(int sampleRate) { rate = sampleRate; return rate > 0; }
++	bool RecordStart()
++	{
++		RecordStop();
++		SDL_AudioSpec spec = {SDL_AUDIO_S16, 1, rate};
++		stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec, NULL, NULL);
++		if (stream && SDL_ResumeAudioStreamDevice(stream)) return true;
++		RecordStop();
++		return false;
++	}
++	void RecordStop()
++	{
++		if (stream) SDL_DestroyAudioStream(stream);
++		stream = NULL;
++	}
++	void Idle() {}
++	int GetRecordedData(short *out, int samples)
++	{
++		if (!stream || samples <= 0) return 0;
++		int bytes = SDL_GetAudioStreamData(stream, out, samples * sizeof(short));
++		return bytes > 0 ? bytes / sizeof(short) : 0;
++	}
++private:
++	SDL_AudioStream *stream;
++	int rate;
++};
++#else
+ #define RECORDING_BUFFER_SECONDS 3
++
+ #define SAMPLE_COUNT 2048
+ 
+ // ------------------------------------------------------------------------------
+@@ -245,6 +279,8 @@ int VoiceRecord_SDL::GetRecordedData(short *pOut, int nSamples )
+ 	return m_AudioBuffer.Read( (char*)pOut, cbSamples )/m_BytesPerSample;
+ }
+ 
++#endif
++
+ IVoiceRecord* CreateVoiceRecord_SDL(int sampleRate)
+ {
+ 	VoiceRecord_SDL *pRecord = new VoiceRecord_SDL;
+diff --git a/engine/matsys_interface.cpp b/engine/matsys_interface.cpp
+index c2bb24d..10d7f0a 100644
+--- a/engine/matsys_interface.cpp
++++ b/engine/matsys_interface.cpp
+@@ -44,7 +44,7 @@
+ #endif
+ 
+ #if defined( USE_SDL )
+-#include "SDL.h"
++#include "appframework/sdl_platform.h"
+ #endif
+ 
+ //X360TEMP
+@@ -431,7 +431,7 @@ static void ReadMaterialSystemConfigFromRegistry( MaterialSystem_Config_t &confi
+ 
+ 		// Make sure the width / height isn't too large for this display.
+ 		SDL_Rect rect;
+-		if ( !SDL_GetDisplayBounds( displayIndex, &rect ) )
++		if ( !SourceDisplayBounds( displayIndex, &rect ) )
+ 		{
+ 			if ( ( config.m_VideoMode.m_Width > rect.w ) || ( config.m_VideoMode.m_Height > rect.h ) )
+ 			{
+@@ -639,7 +639,7 @@ static void OverrideMaterialSystemConfigFromCommandLine( MaterialSystem_Config_t
+ 
+ 			// Make sure the width / height isn't too large for this display.
+ 			SDL_Rect rect;
+-			if ( !SDL_GetDisplayBounds( displayIndex, &rect ) )
++			if ( !SourceDisplayBounds( displayIndex, &rect ) )
+ 			{
+ 				if ( ( config.m_VideoMode.m_Width > rect.w ) || ( config.m_VideoMode.m_Height > rect.h ) )
+ 				{
+diff --git a/engine/sys_getmodes.cpp b/engine/sys_getmodes.cpp
+index b0c237f..1a919ac 100644
+--- a/engine/sys_getmodes.cpp
++++ b/engine/sys_getmodes.cpp
+@@ -6,9 +6,11 @@
+ 
+ #if defined( USE_SDL )
+ #undef PROTECTED_THINGS_ENABLE
+-#include "SDL.h"
++#include "appframework/sdl_platform.h"
++#ifndef SOURCE_SDL3
+ #include "SDL_syswm.h"
+ #endif
++#endif
+ 
+ #if defined( _WIN32 ) && !defined( _X360 )
+ #include "winlite.h"
+@@ -587,10 +589,10 @@ void CVideoMode_Common::ResetCurrentModeForNewResolution( int nWidth, int nHeigh
+ 			m_nVROverrideX = vrBounds.nX;
+ 			m_nVROverrideY = vrBounds.nY;
+ #elif defined( USE_SDL )
+-			for ( int i = 0; i < SDL_GetNumVideoDisplays(); i++ )
++			for ( int i = 0; i < SourceDisplayCount(); i++ )
+ 			{
+ 				SDL_Rect sdlRect;
+-				SDL_GetDisplayBounds( i, &sdlRect );
++				SourceDisplayBounds( i, &sdlRect );
+ 
+ 				if( sdlRect.x == vrBounds.nX && sdlRect.y == vrBounds.nY 
+ 					&& sdlRect.w == vrBounds.nWidth && sdlRect.h == vrBounds.nHeight )
+@@ -1075,9 +1077,13 @@ void CVideoMode_Common::InvalidateWindow()
+ #if defined( USE_SDL )
+ 		SDL_Event fake;
+ 		memset(&fake, '\0', sizeof (SDL_Event));
++#ifdef SOURCE_SDL3
++		fake.type = SDL_EVENT_WINDOW_EXPOSED;
++#else
+ 		fake.type = SDL_WINDOWEVENT;
+-		fake.window.windowID = SDL_GetWindowID( (SDL_Window *) g_pLauncherMgr->GetWindowRef() );
+ 		fake.window.event = SDL_WINDOWEVENT_EXPOSED;
++#endif
++		fake.window.windowID = SDL_GetWindowID( (SDL_Window *) g_pLauncherMgr->GetWindowRef() );
+ 		SDL_PushEvent(&fake);
+ #else
+ 		InvalidateRect( (HWND)game->GetMainWindow(), NULL, FALSE );
+@@ -1587,7 +1593,7 @@ void CVideoMode_Common::CenterEngineWindow( void *hWndCenter, int width, int hei
+ 	int displayindex = sdl_displayindex.IsValid() ? sdl_displayindex.GetInt() : 0;
+ 
+ 	SDL_DisplayMode mode;
+-	SDL_GetCurrentDisplayMode( displayindex, &mode );
++	SourceDisplayMode( displayindex, &mode, false );
+ 
+ 	const int wide = mode.w;
+ 	const int tall = mode.h;
+@@ -1614,7 +1620,7 @@ void CVideoMode_Common::CenterEngineWindow( void *hWndCenter, int width, int hei
+ 	}
+ 
+ 	SDL_Rect rect = { 0, 0, 0, 0 };
+-	SDL_GetDisplayBounds( displayindex, &rect );
++	SourceDisplayBounds( displayindex, &rect );
+ 
+ 	CenterX += rect.x;
+ 	CenterY += rect.y;
+diff --git a/engine/sys_mainwind.cpp b/engine/sys_mainwind.cpp
+index aecf5eb..f326da6 100644
+--- a/engine/sys_mainwind.cpp
++++ b/engine/sys_mainwind.cpp
+@@ -5,8 +5,10 @@
+ //===========================================================================//
+ #if defined( USE_SDL )
+ #undef PROTECTED_THINGS_ENABLE
+-#include "SDL.h"
++#include "appframework/sdl_platform.h"
++#ifndef SOURCE_SDL3
+ #include "SDL_syswm.h"
++#endif
+ 
+ #if defined( OSX )
+ #define DONT_DEFINE_BOOL
+@@ -1559,6 +1561,9 @@ void *CGame::GetMainWindowPlatformSpecificHandle( void )
+ {
+ #ifdef WIN32
+ 	return (void*)m_hWindow;
++#else
++#ifdef SOURCE_SDL3
++	id nsWindow = (id)SDL_GetPointerProperty(SDL_GetWindowProperties((SDL_Window*)m_pSDLWindow), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+ #else
+ 	SDL_SysWMinfo pInfo;
+ 	SDL_VERSION( &pInfo.version );
+@@ -1570,6 +1575,9 @@ void *CGame::GetMainWindowPlatformSpecificHandle( void )
+ 
+ #ifdef OSX
+ 	id nsWindow = (id)pInfo.info.cocoa.window;
++#endif
++#endif
++#if defined(OSX)
+ 	SEL selector = sel_registerName("windowRef");
+ 	id windowRef = ((id(*)(id, SEL))objc_msgSend)( nsWindow, selector );
+ 	return windowRef;
+@@ -1600,11 +1608,11 @@ void CGame::GetDesktopInfo( int &width, int &height, int &refreshrate )
+ 	refreshrate = 0;
+ 
+ 	// Go through all the displays and return the size of the largest.
+-	for( int i = 0; i < SDL_GetNumVideoDisplays(); i++ )
++	for( int i = 0; i < SourceDisplayCount(); i++ )
+ 	{
+ 		SDL_Rect rect;
+ 
+-		if ( !SDL_GetDisplayBounds( i, &rect ) )
++		if ( !SourceDisplayBounds( i, &rect ) )
+ 		{
+ 			if ( ( rect.w > width ) || ( ( rect.w == width ) && ( rect.h > height ) ) )
+ 			{
+@@ -1640,7 +1648,7 @@ void CGame::UpdateDesktopInformation( )
+ 	int displayIndex = sdl_displayindex.IsValid() ? sdl_displayindex.GetInt() : 0;
+ 
+ 	SDL_DisplayMode mode;
+-	SDL_GetDesktopDisplayMode( displayIndex, &mode );
++	SourceDisplayMode( displayIndex, &mode );
+ 
+ 	m_iDesktopWidth = mode.w;
+ 	m_iDesktopHeight = mode.h;
+diff --git a/gameui/OptionsSubVideo.cpp b/gameui/OptionsSubVideo.cpp
+index c5eba72..0bf914f 100644
+--- a/gameui/OptionsSubVideo.cpp
++++ b/gameui/OptionsSubVideo.cpp
+@@ -30,7 +30,7 @@
+ #include "sourcevr/isourcevirtualreality.h"
+ 
+ #if defined( USE_SDL )
+-#include "SDL.h"
++#include "appframework/sdl_platform.h"
+ #endif
+ #if defined( OSX )
+ #include <dlfcn.h> // SourcePanelSize
+@@ -1118,7 +1118,7 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
+ 	// which is an operation we don't support as it currently stands. The user can 
+ 	// pass -adapter N to use a different device.
+ #if defined( USE_SDL ) && defined( DX_TO_GL_ABSTRACTION )
+-	int numVideoDisplays = SDL_GetNumVideoDisplays();
++	int numVideoDisplays = SourceDisplayCount();
+ 
+ 	m_pWindowed = new vgui::ComboBox( this, "DisplayModeCombo", 5 + numVideoDisplays, false );
+ 
+@@ -1224,7 +1224,7 @@ void COptionsSubVideo::PrepareResolutionList()
+ 	gameuifuncs->GetDesktopResolution( desktopWidth, desktopHeight );
+ 
+ #if defined( USE_SDL )
+-	bool bFullScreenWithMultipleDisplays = ( !bWindowed && ( SDL_GetNumVideoDisplays() > 1 ) );
++	bool bFullScreenWithMultipleDisplays = ( !bWindowed && ( SourceDisplayCount() > 1 ) );
+ 	if ( bFullScreenWithMultipleDisplays )
+ 	{
+ 		SDL_Rect rect;
+@@ -1234,7 +1234,7 @@ void COptionsSubVideo::PrepareResolutionList()
+ 		int displayIndex = materials->GetCurrentAdapter();
+ #endif
+ 
+-		if ( !SDL_GetDisplayBounds( displayIndex, &rect ) )
++		if ( !SourceDisplayBounds( displayIndex, &rect ) )
+ 		{
+ 			desktopWidth = rect.w;
+ 			desktopHeight = rect.h;
+@@ -1513,7 +1513,7 @@ void COptionsSubVideo::SetCurrentResolutionComboItem()
+ 		int displayIndex = materials->GetCurrentAdapter();
+ #endif
+ 
+-		if ( !SDL_GetDisplayBounds( displayIndex, &rect ) )
++		if ( !SourceDisplayBounds( displayIndex, &rect ) )
+ 		{
+ 			desktopWidth = rect.w;
+ 			desktopHeight = rect.h;
+@@ -1628,7 +1628,7 @@ void COptionsSubVideo::OnApplyChanges()
+ 		// The display bounds here are in points, so this would also bend every size to the points' shape.
+ 		if ( !CommandLine()->FindParm( "-source-retina" ) )
+ #endif
+-		if ( !SDL_GetDisplayBounds( displayIndexTarget, &rect ) )
++		if ( !SourceDisplayBounds( displayIndexTarget, &rect ) )
+ 		{
+ 			// If we are going non-native fullscreen, tweak the resolution to have the same aspect ratio as the display.
+ 			if ( ( width != rect.w ) || ( height != rect.h ) )
+diff --git a/inputsystem/inputsystem.cpp b/inputsystem/inputsystem.cpp
+index 6ec446d..f6d5627 100644
+--- a/inputsystem/inputsystem.cpp
++++ b/inputsystem/inputsystem.cpp
+@@ -1556,6 +1556,11 @@ ISteamController* CInputSystem::SteamControllerInterface()
+ void CInputSystem::StartTextInput()
+ {
+ #ifdef USE_SDL
++#ifdef SOURCE_SDL3
++	SDL_Window *window = SDL_GetKeyboardFocus();
++	if (window) SDL_StartTextInput(window);
++#else
+ 	SDL_StartTextInput();
+ #endif
++#endif
+ }
+diff --git a/inputsystem/joystick_sdl.cpp b/inputsystem/joystick_sdl.cpp
+index aef5c48..ffa1c4e 100644
+--- a/inputsystem/joystick_sdl.cpp
++++ b/inputsystem/joystick_sdl.cpp
+@@ -9,8 +9,14 @@
+ #include "tier1/convar.h"
+ #include "tier0/icommandline.h"
+ 
+-#include "SDL.h"
++#include "appframework/sdl_platform.h"
++#ifdef SOURCE_SDL3
++#include "SDL_gamepad.h"
++#define SourceJoystickName SDL_GetJoystickNameForID
++#else
+ #include "SDL_gamecontroller.h"
++#define SourceJoystickName SDL_JoystickNameForIndex
++#endif
+ #include "SDL_haptic.h"
+ 
+ // NOTE: This has to be the last file included!
+@@ -18,7 +24,7 @@
+ 
+ static ButtonCode_t ControllerButtonToButtonCode( SDL_GameControllerButton button );
+ static AnalogCode_t ControllerAxisToAnalogCode( SDL_GameControllerAxis axis );
+-static int JoystickSDLWatcher( void *userInfo, SDL_Event *event );
++static SourceEventWatchResult SDLCALL JoystickSDLWatcher( void *userInfo, SDL_Event *event );
+ 
+ ConVar joy_axisbutton_threshold( "joy_axisbutton_threshold", "0.3", FCVAR_ARCHIVE, "Analog axis range before a button press is registered." );
+ ConVar joy_axis_deadzone( "joy_axis_deadzone", "0.2", FCVAR_ARCHIVE, "Dead zone near the zero point to not report movement." );
+@@ -38,6 +44,19 @@ void SearchForDevice()
+ 	{
+ 		return;
+ 	}
++#ifdef SOURCE_SDL3
++int count = 0;
++SDL_JoystickID *ids = SDL_GetGamepads(&count);
++for (int i = 0; i < count; ++i)
++{
++	if (newJoystickId < 0 || ids[i] == (SDL_JoystickID)newJoystickId)
++	{
++		pInputSystem->JoystickHotplugAdded(ids[i]);
++		break;
++	}
++}
++SDL_free(ids);
++#else
+ 	// -1 means "first available."
+ 	if ( newJoystickId < 0 )
+ 	{
+@@ -62,6 +81,7 @@ void SearchForDevice()
+ 			break;
+ 		}
+ 	}
++#endif
+ }
+ 
+ //---------------------------------------------------------------------------------------
+@@ -97,7 +117,7 @@ void joy_gamecontroller_config_changed_f( IConVar *var, const char *pOldValue, f
+ //-----------------------------------------------------------------------------
+ // Handle the events coming from the GameController SDL subsystem.
+ //-----------------------------------------------------------------------------
+-int JoystickSDLWatcher( void *userInfo, SDL_Event *event )
++SourceEventWatchResult SDLCALL JoystickSDLWatcher( void *userInfo, SDL_Event *event )
+ {
+ 	CInputSystem *pInputSystem = (CInputSystem *)userInfo;
+ 	Assert(pInputSystem != NULL);
+@@ -129,26 +149,35 @@ int JoystickSDLWatcher( void *userInfo, SDL_Event *event )
+ 	// PostEvent (which doesn't seem to be thread safe) from other threads.
+ 	Assert(ThreadInMainThread());
+ 
++#ifdef SOURCE_SDL3
++	const auto &axis = event->gaxis;
++	const auto &button = event->gbutton;
++	const auto &device = event->gdevice;
++#else
++	const auto &axis = event->caxis;
++	const auto &button = event->cbutton;
++	const auto &device = event->cdevice;
++#endif
+ 	switch ( event->type )
+ 	{
+ 		case SDL_CONTROLLERAXISMOTION:
+ 		{
+-			pInputSystem->JoystickAxisMotion(event->caxis.which, event->caxis.axis, event->caxis.value);
++			pInputSystem->JoystickAxisMotion(axis.which, axis.axis, axis.value);
+ 			break;
+ 		}
+ 
+ 		case SDL_CONTROLLERBUTTONDOWN:
+-			pInputSystem->JoystickButtonPress(event->cbutton.which, event->cbutton.button);
++			pInputSystem->JoystickButtonPress(button.which, button.button);
+ 			break;
+ 		case SDL_CONTROLLERBUTTONUP:
+-			pInputSystem->JoystickButtonRelease(event->cbutton.which, event->cbutton.button);
++			pInputSystem->JoystickButtonRelease(button.which, button.button);
+ 			break;
+ 
+ 		case SDL_CONTROLLERDEVICEADDED:
+-			pInputSystem->JoystickHotplugAdded(event->cdevice.which);
++			pInputSystem->JoystickHotplugAdded(device.which);
+ 			break;
+ 		case SDL_CONTROLLERDEVICEREMOVED:
+-			pInputSystem->JoystickHotplugRemoved(event->cdevice.which);
++			pInputSystem->JoystickHotplugRemoved(device.which);
+ 			SearchForDevice();
+ 			break;
+ 	}
+@@ -185,7 +214,7 @@ void CInputSystem::InitializeJoysticks( void )
+ 		SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG, controllerConfig);
+ 	}
+ 
+-	if ( SDL_InitSubSystem( SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC ) == -1 )
++	if ( !SourceSDLSucceeded(SDL_InitSubSystem( SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC )) )
+ 	{
+ 		Warning("Joystick init failed -- SDL_Init(SDL_INIT_GAMECONTROLLER|SDL_INIT_HAPTIC) failed: %s.\n", SDL_GetError());
+ 		return;
+@@ -195,6 +224,13 @@ void CInputSystem::InitializeJoysticks( void )
+ 
+ 	SDL_AddEventWatch(JoystickSDLWatcher, this);
+ 
++#ifdef SOURCE_SDL3
++	int totalSticks = 0;
++	SDL_JoystickID *ids = SDL_GetGamepads(&totalSticks);
++	for (int i = 0; i < totalSticks; ++i)
++		JoystickHotplugAdded(ids[i]);
++	SDL_free(ids);
++#else
+ 	const int totalSticks = SDL_NumJoysticks();
+ 	for ( int i = 0; i < totalSticks; i++ )
+ 	{
+@@ -211,6 +247,7 @@ void CInputSystem::InitializeJoysticks( void )
+ 			Msg("Found joystick '%s' (%s), but no recognized controller configuration for it.\n", SDL_JoystickNameForIndex(i), szGUID);
+ 		}
+ 	}
++#endif
+ 
+ 	if ( totalSticks < 1 )
+ 	{
+@@ -253,6 +290,10 @@ static void SetJoyXControllerFound( bool found )
+ 
+ void CInputSystem::JoystickHotplugAdded( int joystickIndex )
+ {
++#ifdef SOURCE_SDL3
++	const int joystickId = joystickIndex; // SDL3 hotplug events carry an instance ID.
++	if (!SDL_IsGamepad(joystickId)) return;
++#else
+ 	// SDL_IsGameController doesn't bounds check its inputs.
+ 	if ( joystickIndex < 0 || joystickIndex >= SDL_NumJoysticks() )
+ 	{
+@@ -274,6 +315,7 @@ void CInputSystem::JoystickHotplugAdded( int joystickIndex )
+ 
+ 	int joystickId = SDL_JoystickInstanceID(joystick);
+ 	SDL_JoystickClose(joystick);
++#endif
+ 
+ 	int activeJoystick = joy_active.GetInt();
+ 	JoystickInfo_t& info = m_pJoystickInfo[ 0 ];
+@@ -282,13 +324,13 @@ void CInputSystem::JoystickHotplugAdded( int joystickIndex )
+ 		// Only opportunistically open devices if we don't have one open already.
+ 		if ( info.m_nDeviceId != -1 )
+ 		{
+-			Msg("Detected supported joystick #%i '%s'. Currently active joystick is #%i.\n", joystickId, SDL_JoystickNameForIndex(joystickIndex), info.m_nDeviceId);
++			Msg("Detected supported joystick #%i '%s'. Currently active joystick is #%i.\n", joystickId, SourceJoystickName(joystickIndex), info.m_nDeviceId);
+ 			return;
+ 		}
+ 	}
+ 	else if ( activeJoystick != joystickId )
+ 	{
+-		Msg("Detected supported joystick #%i '%s'. Currently active joystick is #%i.\n", joystickId, SDL_JoystickNameForIndex(joystickIndex), activeJoystick);
++		Msg("Detected supported joystick #%i '%s'. Currently active joystick is #%i.\n", joystickId, SourceJoystickName(joystickIndex), activeJoystick);
+ 		return;
+ 	}
+ 
+@@ -316,7 +358,7 @@ void CInputSystem::JoystickHotplugAdded( int joystickIndex )
+ 	// XXX: This will fail if this is a *real* hotplug event (and not coming from the initial InitializeJoysticks call).
+ 	// That's because the SDL haptic subsystem currently doesn't do hotplugging. Everything but haptics will work fine.
+ 	SDL_Haptic *haptic = SDL_HapticOpenFromJoystick(SDL_GameControllerGetJoystick(controller));
+-	if ( haptic == NULL || SDL_HapticRumbleInit(haptic) != 0 )
++	if ( haptic == NULL || !SourceSDLSucceeded(SDL_HapticRumbleInit(haptic)) )
+ 	{
+ 		Warning("Unable to initialize rumble for joystick #%i: %s\n", joystickId, SDL_GetError());
+ 		haptic = NULL;
+@@ -546,7 +588,7 @@ void CInputSystem::SetXDeviceRumble( float fLeftMotor, float fRightMotor, int us
+ 	info.m_bRumbleEnabled = true;
+ 	info.m_fCurrentRumble = strength;
+ 
+-	if ( SDL_HapticRumblePlay((SDL_Haptic *)info.m_pHaptic, strength, SDL_HAPTIC_INFINITY) != 0 )
++	if ( !SourceSDLSucceeded(SDL_HapticRumblePlay((SDL_Haptic *)info.m_pHaptic, strength, SDL_HAPTIC_INFINITY)) )
+ 	{
+ 		Warning("Couldn't play rumble (strength %.1f): %s\n", strength, SDL_GetError());
+ 	}
+diff --git a/inputsystem/touch_sdl.cpp b/inputsystem/touch_sdl.cpp
+index 5eb8084..feef8a6 100644
+--- a/inputsystem/touch_sdl.cpp
++++ b/inputsystem/touch_sdl.cpp
+@@ -8,7 +8,7 @@
+ #include "inputsystem.h"
+ #include "tier1/convar.h"
+ #include "tier0/icommandline.h"
+-#include "SDL.h"
++#include "appframework/sdl_platform.h"
+ #include "SDL_touch.h"
+ // NOTE: This has to be the last file included!
+ #include "tier0/memdbgon.h"
+@@ -16,21 +16,53 @@
+ //-----------------------------------------------------------------------------
+ // Handle the events coming from the Touch SDL subsystem.
+ //-----------------------------------------------------------------------------
+-int TouchSDLWatcher( void *userInfo, SDL_Event *event )
++#ifdef SOURCE_SDL3
++struct Contact { SDL_TouchID device; SDL_FingerID id; bool active; };
++static Contact contacts[TOUCH_FINGER_MAX_COUNT];
++#endif
++
++SourceEventWatchResult SDLCALL TouchSDLWatcher( void *userInfo, SDL_Event *event )
+ {
+ 	CInputSystem *pInputSystem = (CInputSystem *)userInfo;
+ 
+ 	if( !event || !pInputSystem ) return 1;
+ 
++	#ifdef SOURCE_SDL3
++	if (event->type != SDL_EVENT_FINGER_DOWN && event->type != SDL_EVENT_FINGER_UP &&
++	    event->type != SDL_EVENT_FINGER_MOTION && event->type != SDL_EVENT_FINGER_CANCELED)
++		return true;
++	// SDL finger IDs are opaque. Source has a bounded array of active finger slots.
++	int finger = -1, vacant = -1;
++	for (int i = 0; i < TOUCH_FINGER_MAX_COUNT; ++i)
++	{
++		if (contacts[i].active && contacts[i].device == event->tfinger.touchID && contacts[i].id == event->tfinger.fingerID)
++			finger = i;
++		else if (!contacts[i].active && vacant == -1)
++			vacant = i;
++	}
++	if (finger == -1 && event->type == SDL_EVENT_FINGER_DOWN && vacant != -1)
++	{
++		finger = vacant;
++		contacts[finger] = {event->tfinger.touchID, event->tfinger.fingerID, true};
++	}
++	if (finger == -1) return true;
++	if (event->type == SDL_EVENT_FINGER_UP || event->type == SDL_EVENT_FINGER_CANCELED)
++		contacts[finger].active = false;
++#else
++	const int finger = event->tfinger.fingerId;
++#endif
+ 	switch ( event->type ) {
+ 	case SDL_FINGERDOWN:
+-		pInputSystem->FingerEvent( IE_FingerDown, event->tfinger.fingerId, event->tfinger.x, event->tfinger.y, event->tfinger.dx, event->tfinger.dy );
++		pInputSystem->FingerEvent( IE_FingerDown, finger, event->tfinger.x, event->tfinger.y, event->tfinger.dx, event->tfinger.dy );
+ 		break;
++	#ifdef SOURCE_SDL3
++	case SDL_EVENT_FINGER_CANCELED:
++#endif
+ 	case SDL_FINGERUP:
+-		pInputSystem->FingerEvent( IE_FingerUp, event->tfinger.fingerId, event->tfinger.x, event->tfinger.y, event->tfinger.dx, event->tfinger.dy );
++		pInputSystem->FingerEvent( IE_FingerUp, finger, event->tfinger.x, event->tfinger.y, event->tfinger.dx, event->tfinger.dy );
+ 		break;
+ 	case SDL_FINGERMOTION:
+-		pInputSystem->FingerEvent( IE_FingerMotion ,event->tfinger.fingerId, event->tfinger.x, event->tfinger.y, event->tfinger.dx, event->tfinger.dy );
++		pInputSystem->FingerEvent( IE_FingerMotion ,finger, event->tfinger.x, event->tfinger.y, event->tfinger.dx, event->tfinger.dy );
+ 		break;
+ 	}
+ 
+@@ -51,7 +83,10 @@ void CInputSystem::InitializeTouch( void )
+ 	memset( m_touchAccumX, 0, sizeof(m_touchAccumX) );
+ 	memset( m_touchAccumY, 0, sizeof(m_touchAccumY) );
+ 
+-	m_bJoystickInitialized = true;
++#ifdef SOURCE_SDL3
++	memset(contacts, 0, sizeof(contacts));
++#endif
++	m_bTouchInitialized = true;
+ 	SDL_AddEventWatch(TouchSDLWatcher, this);
+ }
+ 
+@@ -66,6 +101,7 @@ void CInputSystem::ShutdownTouch()
+ 
+ bool CInputSystem::GetTouchAccumulators( int fingerId, float &dx, float &dy )
+ {
++	if (fingerId < 0 || fingerId >= TOUCH_FINGER_MAX_COUNT) return false;
+ 	dx = m_touchAccumX[fingerId];
+ 	dy = m_touchAccumY[fingerId];
+ 
+@@ -76,7 +112,7 @@ bool CInputSystem::GetTouchAccumulators( int fingerId, float &dx, float &dy )
+ 
+ void CInputSystem::FingerEvent(int eventType, int fingerId, float x, float y, float dx, float dy)
+ {
+-	if( fingerId >= TOUCH_FINGER_MAX_COUNT )
++	if( fingerId < 0 || fingerId >= TOUCH_FINGER_MAX_COUNT )
+ 		return;
+ 
+ 	if( eventType == IE_FingerUp )
+diff --git a/launcher/launcher.cpp b/launcher/launcher.cpp
+index 62b56bb..e5caa54 100644
+--- a/launcher/launcher.cpp
++++ b/launcher/launcher.cpp
+@@ -1233,10 +1233,15 @@ DLL_EXPORT int LauncherMain( int argc, char **argv )
+ #endif // LINUX
+ 
+ #ifdef USE_SDL
++#ifdef SOURCE_SDL3
++	const int version = SDL_GetVersion();
++	Msg("SDL version: %d.%d.%d rev: %s\n", SDL_VERSIONNUM_MAJOR(version), SDL_VERSIONNUM_MINOR(version), SDL_VERSIONNUM_MICRO(version), SDL_GetRevision());
++#else
+ 	SDL_version ver;
+ 	SDL_GetVersion( &ver );
+ 	Msg("SDL version: %d.%d.%d rev: %s\n", (int)ver.major, (int)ver.minor, (int)ver.patch, SDL_GetRevision());
+ #endif
++#endif
+ 
+ #if (defined LINUX || defined PLATFORM_BSD) && defined USE_SDL && defined TOGLES && !defined ANDROID
+ 	SDL_SetHint(SDL_HINT_VIDEO_X11_FORCE_EGL, "1");
+diff --git a/public/appframework/sdl_platform.h b/public/appframework/sdl_platform.h
+new file mode 100644
+index 0000000..e9003ee
+--- /dev/null
++++ b/public/appframework/sdl_platform.h
+@@ -0,0 +1,57 @@
++#pragma once
++#include "SDL.h"
++
++// Engine settings persist display ordinals. SDL3 requires a live display ID.
++#ifdef SOURCE_SDL3
++inline SDL_DisplayID SourceDisplayID(int index)
++{
++	int count = 0;
++	SDL_DisplayID *displays = SDL_GetDisplays(&count);
++	SDL_DisplayID id = displays && index >= 0 && index < count ? displays[index] : 0;
++	SDL_free(displays);
++	return id;
++}
++inline int SourceDisplayCount()
++{
++	int count = 0;
++	SDL_free(SDL_GetDisplays(&count));
++	return count;
++}
++inline int SourceDisplayBounds(int index, SDL_Rect *rect)
++{
++	return SDL_GetDisplayBounds(SourceDisplayID(index), rect) ? 0 : -1;
++}
++inline int SourceDisplayMode(int index, SDL_DisplayMode *out, bool desktop = true)
++{
++	SDL_DisplayID id = SourceDisplayID(index);
++	const SDL_DisplayMode *mode = desktop ? SDL_GetDesktopDisplayMode(id) : SDL_GetCurrentDisplayMode(id);
++	if (mode) *out = *mode;
++	else SDL_zero(*out);
++	return mode ? 0 : -1;
++}
++inline void SourceShowCursor(bool visible)
++{
++	if (visible) SDL_ShowCursor();
++	else SDL_HideCursor();
++}
++inline void SourceMousePosition(int *x, int *y)
++{
++	float fx, fy;
++	SDL_GetMouseState(&fx, &fy);
++	*x = (int)fx;
++	*y = (int)fy;
++}
++inline bool SourceSDLSucceeded(bool result) { return result; }
++typedef bool SourceEventWatchResult;
++#else
++inline int SourceDisplayCount() { return SDL_GetNumVideoDisplays(); }
++inline int SourceDisplayBounds(int index, SDL_Rect *rect) { return SDL_GetDisplayBounds(index, rect); }
++inline int SourceDisplayMode(int index, SDL_DisplayMode *out, bool desktop = true)
++{
++	return desktop ? SDL_GetDesktopDisplayMode(index, out) : SDL_GetCurrentDisplayMode(index, out);
++}
++inline void SourceShowCursor(bool visible) { SDL_ShowCursor(visible ? SDL_ENABLE : SDL_DISABLE); }
++inline void SourceMousePosition(int *x, int *y) { SDL_GetMouseState(x, y); }
++inline bool SourceSDLSucceeded(int result) { return result == 0; }
++typedef int SourceEventWatchResult;
++#endif
+diff --git a/tier0/assert_dialog.cpp b/tier0/assert_dialog.cpp
+index d0a73b8..af7a936 100644
+--- a/tier0/assert_dialog.cpp
++++ b/tier0/assert_dialog.cpp
+@@ -29,8 +29,12 @@
+ // available, so this can be included on the dedicated server too.
+ #include "SDL.h"
+ 
++#ifdef SOURCE_SDL3
++typedef decltype(SDL_ShowMessageBox) FUNC_SDL_ShowMessageBox;
++#else
+ typedef int ( SDLCALL FUNC_SDL_ShowMessageBox )( const SDL_MessageBoxData *messageboxdata, int *buttonid );
+ #endif
++#endif
+ 
+ class CDialogInitInfo
+ {
+@@ -538,7 +542,9 @@ DBG_INTERFACE bool DoNewAssertDialog( const tchar *pFilename, int line, const tc
+ 	static FUNC_SDL_ShowMessageBox *pfnSDLShowMessageBox = NULL;
+ 	if( !pfnSDLShowMessageBox )
+ 	{
+-#ifdef OSX
++#if defined(SOURCE_SDL3)
++		void *ret = dlopen("@executable_path/bin/libSDL3.0.dylib", RTLD_LAZY);
++#elif defined(OSX)
+ 		void *ret = dlopen( "libSDL2-2.0.0.dylib", RTLD_LAZY );
+ #else
+ 		void *ret = dlopen( "libSDL2-2.0.so.0", RTLD_LAZY );
+@@ -572,7 +578,11 @@ DBG_INTERFACE bool DoNewAssertDialog( const tchar *pFilename, int line, const tc
+ 		messageboxdata.buttons = buttondata;
+ 
+ 		int Ret = ( *pfnSDLShowMessageBox )( &messageboxdata, &buttonid );
++#ifdef SOURCE_SDL3
++		if( !Ret )
++#else
+ 		if( Ret == -1 )
++#endif
+ 		{
+ 			buttonid = IDC_BREAK;
+ 		}
+diff --git a/vgui2/src/system_posix.cpp b/vgui2/src/system_posix.cpp
+index d6877de..18f6b93 100644
+--- a/vgui2/src/system_posix.cpp
++++ b/vgui2/src/system_posix.cpp
+@@ -40,7 +40,7 @@
+ #endif
+ 
+ #ifdef USE_SDL
+-#include "SDL_clipboard.h"
++#include "appframework/sdl_platform.h"
+ #include "SDL_error.h"
+ #endif
+ 
+@@ -334,7 +334,7 @@ void CSystem::SetClipboardText(const char *text, int textLen)
+ #elif defined( USE_SDL )
+ 	if ( Q_strlen( text ) <= textLen )
+ 	{
+-		if ( SDL_SetClipboardText( text ) )
++		if ( !SourceSDLSucceeded(SDL_SetClipboardText( text )) )
+ 		{
+ 			Msg( "SDL_SetClipboardText failed: %s\n", SDL_GetError() );
+ 		}
+@@ -345,7 +345,7 @@ void CSystem::SetClipboardText(const char *text, int textLen)
+ 		if ( ClipText )
+ 		{
+ 			Q_strncpy( ClipText, text, textLen + 1 );
+-			if ( SDL_SetClipboardText( ClipText ) )
++			if ( !SourceSDLSucceeded(SDL_SetClipboardText( ClipText )) )
+ 			{
+ 				Msg( "SDL_SetClipboardText failed: %s\n", SDL_GetError() );
+ 			}
+diff --git a/vguimatsurface/Cursor.cpp b/vguimatsurface/Cursor.cpp
+index 47e6d98..5d0c6f6 100644
+--- a/vguimatsurface/Cursor.cpp
++++ b/vguimatsurface/Cursor.cpp
+@@ -14,7 +14,7 @@
+ 
+ #if defined( USE_SDL )
+ #undef M_PI
+-#include "SDL.h"
++#include "appframework/sdl_platform.h"
+ #endif
+ 
+ #include "tier0/dbg.h"
+@@ -567,7 +567,7 @@ void CursorGetPos(void *hwnd, int &x, int &y)
+ #if defined ( USE_SDL ) && !defined( PLATFORM_WINDOWS )
+ 	if ( s_bCursorVisible )
+ 	{
+-		SDL_GetMouseState( &x, &y );
++		SourceMousePosition( &x, &y );
+ 
+ 		int windowHeight = 0;
+ 		int windowWidth = 0;
+diff --git a/wscript b/wscript
+index 16f2263..74caf8c 100644
+--- a/wscript
++++ b/wscript
+@@ -312,6 +312,8 @@ def options(opt):
+ 	grp.add_option('--disable-warns', action = 'store_true', dest = 'DISABLE_WARNS', default = False,
+ 		help = 'build using ccache [default: %default]')
+ 
++	grp.add_option('--sdl-major', choices=['auto', '2', '3'], default='auto', help='SDL API major version (SDL3 supported on macOS)')
++
+ 	grp.add_option('--togles', action = 'store_true', dest = 'TOGLES', default = False,
+ 		help = 'build engine with ToGLES [default: %default]')
+ 
+@@ -330,6 +332,9 @@ def options(opt):
+ 	opt.load('reconfigure')
+ 
+ def check_deps(conf):
++	native_sdl3 = conf.env.DEST_OS == 'darwin' and conf.options.sdl_major != '2'
++	if conf.options.sdl_major == '3' and not native_sdl3:
++		conf.fatal('Native SDL3 is currently supported on macOS')
+ 	if conf.env.DEST_OS != 'win32':
+ 		conf.check_cc(lib='dl', mandatory=False)
+ 		conf.check_cc(lib='bz2', mandatory=True)
+@@ -386,7 +391,14 @@ def check_deps(conf):
+ 	if conf.env.DEST_OS != 'android':
+ 		if conf.env.DEST_OS != 'win32':
+ 			if conf.options.SDL:
+-				conf.check_cfg(package='sdl2', uselib_store='SDL2', args=['--cflags', '--libs'])
++				if native_sdl3:
++					# SDL2 is the existing waf dependency group used by Source modules.
++					conf.check_cfg(package='sdl3', uselib_store='SDL2', args=['--cflags', '--libs'])
++					includedir = conf.cmd_and_log(conf.env.PKGCONFIG + ['--variable=includedir', 'sdl3']).strip()
++					conf.env.append_unique('INCLUDES_SDL2', includedir + '/SDL3')
++					conf.env.append_unique('DEFINES', ['SOURCE_SDL3=1', 'SDL_ENABLE_OLD_NAMES=1'])
++				else:
++					conf.check_cfg(package='sdl2', uselib_store='SDL2', args=['--cflags', '--libs'])
+ 			if conf.options.DEDICATED:
+ 				conf.check_cfg(package='libedit', uselib_store='EDIT', args=['--cflags', '--libs'])
+ 			else:

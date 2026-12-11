@@ -1,0 +1,17 @@
+diff --git a/togl/linuxwin/dx9asmtogl2.cpp b/togl/linuxwin/dx9asmtogl2.cpp
+index 270f1a1..e6e60f7 100644
+--- a/togl/linuxwin/dx9asmtogl2.cpp
++++ b/togl/linuxwin/dx9asmtogl2.cpp
+@@ -3213,7 +3213,11 @@ int D3DToGL::TranslateShader( uint32* code, CUtlBuffer *pBufDisassembledCode, bo
+ 	{
+ 		m_bGenerateSRGBWriteSuffix = false;
+ 
+-		V_snprintf( (char *)m_pBufHeaderCode->Base(), m_pBufHeaderCode->Size(), "#version %s\n%s//ATTRIBMAP-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx\n", glslVersionText, glslExtText );
++		// The position is declared invariant. Two passes over one model (the base pass and the
++		// flashlight pass) run the same vertex code in two linked programs, and without the
++		// declaration the driver may round it differently in each. The second pass then failed its
++		// depth test on some triangles: a hostage's shirt had hatches the flashlight did not light.
++		V_snprintf( (char *)m_pBufHeaderCode->Base(), m_pBufHeaderCode->Size(), "#version %s\n%sinvariant gl_Position;\n//ATTRIBMAP-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx\n", glslVersionText, glslExtText );
+ 		
+ 		// find that first '-xx' which is where the attrib map will be written later.
+ 		pAttribMapStart = strstr( (char *)m_pBufHeaderCode->Base(), "-xx" ) + 1;

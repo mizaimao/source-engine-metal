@@ -1,0 +1,453 @@
+diff --git a/launcher/launcher.cpp b/launcher/launcher.cpp
+index 0b27da7..62b56bb 100644
+--- a/launcher/launcher.cpp
++++ b/launcher/launcher.cpp
+@@ -756,6 +756,12 @@ bool CSourceAppSystemGroup::Create()
+ 	{
+ 		pDLLName = "shaderapiempty" DLL_EXT_STRING;
+ 	}
++#ifdef OSX
++	else if ( CommandLine()->FindParm( "-metal" ) )
++	{
++		pDLLName = "shaderapimetal" DLL_EXT_STRING;
++	}
++#endif
+ 
+ 	pMaterialSystem->SetShaderAPI( pDLLName );
+ 
+diff --git a/materialsystem/shaderapidx9/meshdx8.cpp b/materialsystem/shaderapidx9/meshdx8.cpp
+index 9a4af9e..f5d1473 100644
+--- a/materialsystem/shaderapidx9/meshdx8.cpp
++++ b/materialsystem/shaderapidx9/meshdx8.cpp
+@@ -39,6 +39,10 @@
+ #include "tier1/strtools.h"
+ #include "convar.h"
+ #include "shaderdevicedx8.h"
++#ifdef SOURCE_METAL
++// The Metal device logs its draws by material (togl/linuxwin/dxabstract.cpp).
++extern "C" void ToGLSetMetalMaterial( const char *material );
++#endif
+ 
+ // memdbgon must be the last include file in a .cpp file!!!
+ #include "tier0/memdbgon.h"
+@@ -3468,6 +3472,9 @@ void CMeshDX8::RenderPass()
+ 				VPROF_INCREMENT_GROUP_COUNTER( "render/DrawIndexedPrimitive", COUNTER_GROUP_TELEMETRY, 1 );
+ 				VPROF_INCREMENT_GROUP_COUNTER( "render/numPrimitives", COUNTER_GROUP_TELEMETRY, 1 );
+ 
++#ifdef SOURCE_METAL
++				ToGLSetMetalMaterial( ShaderAPI()->GetBoundMaterial()->GetName() );
++#endif
+ 				Dx9Device()->DrawIndexedPrimitive( 
+ 					m_Mode,			// Member of the D3DPRIMITIVETYPE enumerated type, describing the type of primitive to render. D3DPT_POINTLIST is not supported with this method.
+ 
+diff --git a/materialsystem/shaderapidx9/shaderapidx8.cpp b/materialsystem/shaderapidx9/shaderapidx8.cpp
+index 2163585..286c5d2 100644
+--- a/materialsystem/shaderapidx9/shaderapidx8.cpp
++++ b/materialsystem/shaderapidx9/shaderapidx8.cpp
+@@ -14350,3 +14350,13 @@ static void r_blocking_spew_threshold_callback( IConVar *var, const char *pOldVa
+ ConVar r_blocking_spew_threshold( "r_blocking_spew_threshold", "-1", 0, "Enable spew of Direct3D Blocks. Specify the minimum blocking time in milliseconds before spewing a warning.", r_blocking_spew_threshold_callback );
+ #endif
+ 
++
++//-----------------------------------------------------------------------------
++// the name of the material being drawn, for the Metal renderer's log of first shader uses
++// (CSS_METAL_USE_LOG, shaders/tools/coverage.py). The renderer finds it with dlsym.
++//-----------------------------------------------------------------------------
++extern "C" __attribute__((visibility("default"))) const char *SourceBoundMaterial()
++{
++	IMaterialInternal *pMaterial = g_ShaderAPIDX8.GetBoundMaterial();
++	return pMaterial ? pMaterial->GetName() : NULL;
++}
+diff --git a/materialsystem/shaderapidx9/wscript b/materialsystem/shaderapidx9/wscript
+index dba8746..32723b5 100755
+--- a/materialsystem/shaderapidx9/wscript
++++ b/materialsystem/shaderapidx9/wscript
+@@ -74,18 +74,22 @@ def build(bld):
+ 	elif bld.env.DEST_OS == 'win32' and not bld.env.GL:
+ 		libs += ['D3D9', 'D3DX9', 'bzip2']
+ 	
+-	install_path = bld.env.LIBDIR
+-
+-	bld.shlib(
+-		source   = source,
+-		target   = PROJECT_NAME,
+-		name     = PROJECT_NAME,
+-		features = 'c cxx',
+-		includes = includes,
+-		defines  = defines,
+-		use      = libs,
+-		install_path = install_path,
+-		subsystem = bld.env.MSVC_SUBSYSTEM,
+-		idx      = bld.get_taskgen_count()
+-	)
++	targets = [PROJECT_NAME]
++	if bld.env.DEST_OS == 'darwin':
++		targets.append('shaderapimetal')
+ 
++	for target in targets:
++		metal = target == 'shaderapimetal'
++		bld.shlib(
++			source   = source,
++			target   = target,
++			name     = target,
++			features = 'c cxx',
++			includes = includes,
++			# shaderapimetal: the Metal device, ToGL built with TOGL_METAL (togl/metal).
++			defines  = defines + (['SOURCE_METAL', 'TOGL_METAL'] if metal else []),
++			use      = [('toglmetal' if metal and l == 'togl' else l) for l in libs],
++			install_path = bld.env.LIBDIR,
++			subsystem = bld.env.MSVC_SUBSYSTEM,
++			idx      = bld.get_taskgen_count()
++		)
+diff --git a/public/togl/linuxwin/cglmbuffer.h b/public/togl/linuxwin/cglmbuffer.h
+index 1078224..9654123 100644
+--- a/public/togl/linuxwin/cglmbuffer.h
++++ b/public/togl/linuxwin/cglmbuffer.h
+@@ -256,6 +256,9 @@ public:
+ 	uint					m_nDirtyRangeStart;
+ 	uint					m_nDirtyRangeEnd;
+ #endif
++#ifdef TOGL_METAL
++	void *m_metalBuffer;		// mtl::Buffer (togl/metal/mtlbackend.h)
++#endif
+ };	
+ 
+ #endif // CGLMBUFFER_H
+diff --git a/public/togl/linuxwin/cglmfbo.h b/public/togl/linuxwin/cglmfbo.h
+index 93ebb11..7d3d0da 100644
+--- a/public/togl/linuxwin/cglmfbo.h
++++ b/public/togl/linuxwin/cglmfbo.h
+@@ -78,6 +78,9 @@ class CGLMFBO
+ 
+ 	friend struct IDirect3D9;
+ 	friend struct IDirect3DDevice9;
++#ifdef TOGL_METAL
++	friend struct MetalAccess;	// togl/metal/mtlcontext.cpp
++#endif
+ 
+ public:
+ 	CGLMFBO( GLMContext *ctx );
+diff --git a/public/togl/linuxwin/cglmquery.h b/public/togl/linuxwin/cglmquery.h
+index 168e3f7..dffe5fc 100644
+--- a/public/togl/linuxwin/cglmquery.h
++++ b/public/togl/linuxwin/cglmquery.h
+@@ -78,6 +78,10 @@ public:
+ 	bool			m_nullQuery;		// was gl_nullqueries true at Start time - if so, continue to act like a null query through Stop/IsDone/Complete time
+ 										// restated - only Start should examine the convar.
+ 	static uint		s_nTotalOcclusionQueryCreatesOrDeletes;
++#ifdef TOGL_METAL
++	int				m_metalSlot;		// offset / 8 in the visibility result buffer, or -1
++	uint64			m_metalSerial;		// command buffer whose completion gives the result
++#endif
+ 
+ 			CGLMQuery( GLMContext *ctx, GLMQueryParams *params );
+ 			~CGLMQuery( );
+diff --git a/public/togl/linuxwin/cglmtex.h b/public/togl/linuxwin/cglmtex.h
+index 5532131..f7b32bf 100644
+--- a/public/togl/linuxwin/cglmtex.h
++++ b/public/togl/linuxwin/cglmtex.h
+@@ -542,6 +542,10 @@ protected:
+ 	CGLMTex					*m_pPrevTex;
+ 	CGLMTex					*m_pNextTex;
+ #endif
++#ifdef TOGL_METAL
++public:
++	void *m_metalTex;			// mtl::Texture (togl/metal/mtlbackend.h)
++#endif
+ };
+ 
+ #endif
+diff --git a/public/togl/linuxwin/glmgr.h b/public/togl/linuxwin/glmgr.h
+index a81ca03..5703188 100644
+--- a/public/togl/linuxwin/glmgr.h
++++ b/public/togl/linuxwin/glmgr.h
+@@ -909,7 +909,9 @@ template<typename T> class GLState
+ 		FORCEINLINE void Flush()
+ 		{
+ 			// immediately blast out the state - it makes no sense to delta it or do anything fancy because shaderapi, dxabstract, and OpenGL itself does this for us (and OpenGL calls with multithreaded drivers are very cheap)
++#ifndef TOGL_METAL
+ 			GLContextSet( &data );
++#endif
+ 		}
+ 				
+ 		// write: client src into cache
+@@ -967,7 +969,9 @@ template<typename T, int COUNT> class GLStateArray
+ 		FORCEINLINE void FlushIndex( int index )
+ 		{
+ 			// immediately blast out the state - it makes no sense to delta it or do anything fancy because shaderapi, dxabstract, and OpenGL itself does this for us (and OpenGL calls with multithreaded drivers are very cheap)
++#ifndef TOGL_METAL
+ 			GLContextSetIndexed( &data[index], index );
++#endif
+ 		};
+ 
+ 		// write: client src into cache
+@@ -1447,11 +1451,17 @@ class GLMContext
+ 
+ 		// state sync
+ 		// If lazyUnbinding is true, unbound samplers will not actually be unbound to the GL device.
++#ifdef TOGL_METAL
++		FORCEINLINE void FlushDrawStates( uint nStartIndex, uint nEndIndex, uint nBaseVertex ) { }	// the Metal draw reads all state itself
++#else
+ 		FORCEINLINE void FlushDrawStates( uint nStartIndex, uint nEndIndex, uint nBaseVertex );				// pushes all drawing state - samplers, tex, programs, etc.
++#endif
+ 		void FlushDrawStatesNoShaders();
+ 				
+ 		// drawing
+-#if 1 //ifndef OSX
++#ifdef TOGL_METAL
++		void DrawRangeElements(	GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const GLvoid *indices, uint baseVertex, CGLMBuffer *pIndexBuf );
++#elif 1 //ifndef OSX
+ 		FORCEINLINE void DrawRangeElements(	GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const GLvoid *indices, uint baseVertex, CGLMBuffer *pIndexBuf );
+ 		void DrawRangeElementsNonInline(	GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const GLvoid *indices, uint baseVertex, CGLMBuffer *pIndexBuf );
+ #else
+@@ -1909,9 +1919,12 @@ class GLMContext
+ 
+ 	void ProcessTextureDeletes();
+ 	CTSQueue<CGLMTex*> m_DeleteTextureQueue;
++#ifdef TOGL_METAL
++	friend struct MetalAccess;	// reads the state blocks for each Metal draw
++#endif
+ };
+ 
+-#if 1 //ifndef OSX
++#if !defined( TOGL_METAL ) //ifndef OSX
+ 
+ FORCEINLINE void GLMContext::DrawRangeElements(	GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const GLvoid *indices, uint baseVertex, CGLMBuffer *pIndexBuf )
+ {
+@@ -2192,6 +2205,7 @@ FORCEINLINE void GLMContext::SetSamplerTex( int sampler, CGLMTex *tex )
+ { 
+ 	Assert( sampler < GLM_SAMPLER_COUNT );
+ 	m_samplers[sampler].m_pBoundTex = tex;
++#ifndef TOGL_METAL
+ 	if ( tex )
+ 	{
+ 			if ( !gGL->m_bHave_GL_EXT_direct_state_access )
+@@ -2209,6 +2223,7 @@ FORCEINLINE void GLMContext::SetSamplerTex( int sampler, CGLMTex *tex )
+ 				gGL->glBindMultiTextureEXT( GL_TEXTURE0 + sampler, tex->m_texGLTarget, tex->m_texName );
+ 			}
+ 		}
++#endif
+ 	
+ 	if ( !m_bUseSamplerObjects )
+ 	{
+@@ -2328,7 +2343,9 @@ FORCEINLINE void GLMContext::BindIndexBufferToCtx( CGLMBuffer *buff )
+ 		return;
+ 
+ 	m_nBoundGLBuffer[ kGLMIndexBuffer] = nGLName;
++#ifndef TOGL_METAL
+ 	gGL->glBindBufferARB( GL_ELEMENT_ARRAY_BUFFER_ARB, nGLName );
++#endif
+ }
+ 
+ FORCEINLINE void GLMContext::BindVertexBufferToCtx( CGLMBuffer *buff )
+@@ -2343,7 +2360,9 @@ FORCEINLINE void GLMContext::BindVertexBufferToCtx( CGLMBuffer *buff )
+ 		return;
+ 
+ 	m_nBoundGLBuffer[ kGLMVertexBuffer] = nGLName;
++#ifndef TOGL_METAL
+ 	gGL->glBindBufferARB( GL_ARRAY_BUFFER_ARB, nGLName );
++#endif
+ }
+ 
+ FORCEINLINE void GLMContext::SetMaxUsedVertexShaderConstantsHint( uint nMaxConstants )
+diff --git a/togl/linuxwin/cglmprogram.cpp b/togl/linuxwin/cglmprogram.cpp
+index 0010911..0cf6a72 100644
+--- a/togl/linuxwin/cglmprogram.cpp
++++ b/togl/linuxwin/cglmprogram.cpp
+@@ -91,6 +91,7 @@ GLenum	GLMProgTypeToGLSLEnum( EGLMProgramType type )
+ 	return result;
+ }
+ 
++#ifndef TOGL_METAL	// the Metal device keeps no OpenGL objects (togl/metal/mtlcontext.cpp)
+ CGLMProgram::CGLMProgram( GLMContext *ctx, EGLMProgramType type )
+ {
+ 	m_ctx = ctx;
+@@ -177,6 +178,7 @@ CGLMProgram::~CGLMProgram( )
+ 	}
+ 	m_ctx = NULL;
+ }
++#endif // !TOGL_METAL
+ 
+ enum EShaderSection
+ {
+@@ -355,6 +357,7 @@ void	CGLMProgram::CompileActiveSources	( void )
+ 	}
+ }
+ 
++#ifndef TOGL_METAL
+ void	CGLMProgram::Compile( EGLMProgramLang lang )
+ {
+ 	bool bTimeShaderCompiles = (CommandLine()->FindParm( "-gl_time_shader_compiles" ) != 0);
+@@ -840,6 +843,7 @@ void	CGLMProgram::LogSlow( EGLMProgramLang lang )
+ 		
+ 
+ }
++#endif // !TOGL_METAL
+ 
+ void	CGLMProgram::GetLabelIndexCombo		( char *labelOut, int labelOutMaxChars, int *indexOut, int *comboOut )
+ {
+@@ -877,6 +881,7 @@ void	CGLMProgram::GetComboIndexNameString	( char *stringOut, int stringOutMaxCha
+ 	}
+ }
+ 
++#ifndef TOGL_METAL
+ //===============================================================================
+ 
+ 
+@@ -1569,3 +1574,4 @@ void			CGLMShaderPairCache::DumpStats			( void )
+ 	//===============================
+ 
+ 
++#endif // !TOGL_METAL
+diff --git a/togl/linuxwin/cglmtex.cpp b/togl/linuxwin/cglmtex.cpp
+index 30eb9e4..024e394 100644
+--- a/togl/linuxwin/cglmtex.cpp
++++ b/togl/linuxwin/cglmtex.cpp
+@@ -486,7 +486,11 @@ GLMTexLayout *CGLMTexLayoutTable::NewLayoutRef( GLMTexLayoutKey *pDesiredKey )
+ 		GLMStop();	// bad news
+ 	}
+ 
++#ifdef TOGL_METAL
++	if ( true )	// Metal views every format with an sRGB twin either way, like sRGB decode
++#else
+ 	if ( gGL->m_bHave_GL_EXT_texture_sRGB_decode )
++#endif
+ 	{
+ 		if ( ( formatDesc->m_glIntFormatSRGB != 0 ) && ( ( key->m_texFlags & kGLMTexSRGB ) == 0 ) )
+ 		{
+@@ -712,6 +716,7 @@ ConVar gl_minimize_rt_tex ( "gl_minimize_rt_tex", "0" );	// if 1, set the GL_TEX
+ ConVar gl_minimize_all_tex ( "gl_minimize_all_tex", "1" );	// if 1, set the GL_TEXTURE_MINIMIZE_STORAGE_APPLE texture parameter to cut off mipmaps for textures which are unmipped
+ ConVar gl_minimize_tex_log ( "gl_minimize_tex_log", "0" );	// if 1, printf the names of the tex that got minimized
+ 
++#ifndef TOGL_METAL	// the Metal device has its own (togl/metal/mtlcontext.cpp)
+ CGLMTex::CGLMTex( GLMContext *ctx, GLMTexLayout *layout, uint levels, const char *debugLabel )
+ {
+ #if GLMDEBUG
+@@ -1042,6 +1047,7 @@ CGLMTex::~CGLMTex( )
+ 	
+ 	m_ctx = NULL;
+ }
++#endif // !TOGL_METAL
+ 
+ int	CGLMTex::CalcSliceIndex( int face, int mip )
+ {
+@@ -1104,6 +1110,7 @@ void CGLMTex::CalcTexelDataOffsetAndStrides( int sliceIndex, int x, int y, int z
+ 	*zStrideOut	= zStride;
+ }
+ 
++#ifndef TOGL_METAL
+ void CGLMTex::ReadTexels( GLMTexLockDesc *desc, bool readWholeSlice )
+ {
+ 	GLMRegion	readBox;
+@@ -1485,6 +1492,7 @@ void CGLMTex::WriteTexels( GLMTexLockDesc *desc, bool writeWholeSlice, bool noDa
+ 
+ 	m_ctx->BindTexToTMU( pPrevTex, 0 );
+ }
++#endif // !TOGL_METAL
+ 	
+ 
+ void CGLMTex::Lock( GLMTexLockParams *params, char** addressOut, int* yStrideOut, int *zStrideOut )
+@@ -1772,7 +1780,7 @@ void CGLMTex::Unlock( GLMTexLockParams *params )
+ 	}
+ }
+ 
+-#if defined( OSX )
++#if defined( OSX ) && !defined( TOGL_METAL )
+ 
+ void CGLMTex::HandleSRGBMismatch( bool srgb, int &srgbFlipCount )
+ {
+diff --git a/togl/linuxwin/dxabstract.cpp b/togl/linuxwin/dxabstract.cpp
+index 4510094..59ffd96 100644
+--- a/togl/linuxwin/dxabstract.cpp
++++ b/togl/linuxwin/dxabstract.cpp
+@@ -36,7 +36,11 @@
+ #include "mathlib/vmatrix.h"
+ #include "materialsystem/IShader.h"
+ 
++#ifdef TOGL_METAL
++#include "../metal/mtlbackend.h"
++#else
+ #include "glmgr_flush.inl"
++#endif
+ 
+ #if defined(OSX) || defined(LINUX) || (defined (WIN32) && defined( DX_TO_GL_ABSTRACTION )) || defined(PLATFORM_BSD)
+ 	#include "appframework/ilaunchermgr.h"
+@@ -1912,7 +1916,11 @@ HRESULT IDirect3DQuery9::GetData(void* pData,DWORD dwSize,DWORD dwGetDataFlags)
+ 				// There are various ways to properly handle this scenario, but in practice it only seems to occur in non-critical times (during shutdown or when mat_queue_mode is changed in L4D2).
+ 				if ( flush )
+ 				{
++#ifdef TOGL_METAL
++					mtl::Flush();
++#else
+ 					gGL->glFlush();
++#endif
+ 				}
+ 
+ #if 0
+@@ -2506,8 +2514,10 @@ HRESULT	IDirect3DDevice9::Create( IDirect3DDevice9Params *params )
+ 
+ 	g_nTotalDrawsOrClears = 0;
+ 
++#ifndef TOGL_METAL	// no OpenGL entry points in the Metal device
+ 	gGL->m_nTotalGLCycles = 0;
+ 	gGL->m_nTotalGLCalls = 0;
++#endif
+ 
+ 	m_pDummy_vtx_buffer = new CGLMBuffer( m_ctx, kGLMVertexBuffer, 4096, 0 );
+ 	m_vtx_buffers[0] = m_pDummy_vtx_buffer;
+@@ -5329,6 +5339,19 @@ HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE PrimitiveType,UINT Pr
+ // BE VERY CAREFUL what you do in this function. It's extremely hot, and calling the wrong GL API's in here will crush perf. on NVidia threaded drivers.
+ #if 1 //ifndef OSX
+ 
++#ifdef TOGL_METAL
++// The material of the draws that follow, for the Metal device's logs. shaderapimetal sets it (meshdx8.cpp).
++static thread_local const char *s_MetalMaterial;
++extern "C" __attribute__((visibility("default"))) void ToGLSetMetalMaterial( const char *material )
++{
++	s_MetalMaterial = material;
++}
++const char *MetalCurrentMaterial()
++{
++	return s_MetalMaterial;
++}
++#endif
++
+ HRESULT IDirect3DDevice9::DrawIndexedPrimitive( D3DPRIMITIVETYPE Type, INT BaseVertexIndex, UINT MinVertexIndex, UINT NumVertices, UINT startIndex, UINT primCount )
+ {
+ 	tmZone( TELEMETRY_LEVEL2, TMZF_NONE, "%s", __FUNCTION__ );
+diff --git a/togl/wscript b/togl/wscript
+index 9d55d56..cbeff45 100755
+--- a/togl/wscript
++++ b/togl/wscript
+@@ -64,3 +64,31 @@ def build(bld):
+ 		idx      = bld.get_taskgen_count()
+ 	)
+ 
++	# The Metal device: the same Direct3D layer over Metal in place of OpenGL (togl/metal). Built
++	# with TOGL_METAL, which changes the layout of the context and resource classes, so only
++	# shaderapimetal links it; everything else keeps the OpenGL library.
++	if bld.env.DEST_OS == "darwin":
++		opengl_only = [
++			"linuxwin/glmgr.cpp",
++			"linuxwin/cglmfbo.cpp",
++			"linuxwin/cglmbuffer.cpp",
++			"linuxwin/cglmquery.cpp",
++			"linuxwin/glmgrcocoa.mm",
++		]
++		bld.shlib(
++			source   = [s for s in source if s not in opengl_only] + [
++				"metal/mtlcontext.cpp",
++				"metal/mtlbackend.mm",
++				"metal/mtlmodule.mm",
++			],
++			target   = "toglmetal",
++			name     = "toglmetal",
++			features = "c cxx",
++			includes = includes + ["linuxwin", "metal"],
++			defines  = defines + ["TOGL_METAL"],
++			use      = ["tier0","tier1","tier2","vstdlib","mathlib","SDL2"],
++			framework = ["Metal", "QuartzCore", "CoreVideo", "Foundation", "Cocoa"],
++			install_path = install_path,
++			subsystem = bld.env.MSVC_SUBSYSTEM,
++			idx      = bld.get_taskgen_count()
++		)

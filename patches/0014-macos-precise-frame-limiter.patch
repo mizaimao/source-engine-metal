@@ -1,0 +1,171 @@
+diff --git a/engine/sys_engine.cpp b/engine/sys_engine.cpp
+index c02ec29..1b9913b 100644
+--- a/engine/sys_engine.cpp
++++ b/engine/sys_engine.cpp
+@@ -35,6 +35,13 @@
+ #include "vgui_baseui_interface.h"
+ #endif
+ #include "tier0/etwprof.h"
++#if defined( OSX )
++#include <errno.h>
++#include <mach/mach_time.h>
++#include <dlfcn.h>
++#include <sys/event.h>
++#include <unistd.h>
++#endif
+ 
+ // memdbgon must be the last include file in a .cpp file!!!
+ #include "tier0/memdbgon.h"
+@@ -234,6 +241,66 @@ bool CEngine::Load( bool bDedicated, const char *rootdir )
+ // Input  : dt - 
+ // Output : Returns true on success, false on failure.
+ //-----------------------------------------------------------------------------
++#if defined( OSX )
++//-----------------------------------------------------------------------------
++// sleeps for the given time. macOS ends an ordinary sleep (usleep, nanosleep) later
++// than asked on purpose, the longer the sleep the later, so the CPU wakes less often (timer
++// coalescing). A kqueue timer marked NOTE_CRITICAL isn't put off. The same sleep as the Half-Life
++// port's frame limiter (xash3d-metal, patch 0003, Host_PreciseSleep), which measured an ordinary
++// 9 ms sleep ending 1.9 to 3.1 ms late and this one 0.04 ms late (M1 Max, macOS 26.7).
++//-----------------------------------------------------------------------------
++// when the engine's frames start, for the Metal renderer's latency report
++// (mat_metal_stats): the start of the latest frame and of the one before it, in seconds on the
++// mach_absolute_time clock (the clock of CACurrentMediaTime), and whether the latest one is still
++// running (the main thread hasn't come back to the frame limiter).
++extern "C" __attribute__(( visibility( "default" ) )) volatile double g_flSourceFrameStarts[2];
++extern "C" __attribute__(( visibility( "default" ) )) volatile int g_nSourceFrameRunning;
++volatile double g_flSourceFrameStarts[2];
++volatile int g_nSourceFrameRunning;
++
++static double SourceMachSeconds()
++{
++	static mach_timebase_info_data_t tb;
++	if ( !tb.denom )
++		mach_timebase_info( &tb );
++	return (double)mach_absolute_time() * tb.numer / tb.denom * 1e-9;
++}
++
++static void SourcePreciseSleep( double seconds )
++{
++	static int kq = -1;
++	static mach_timebase_info_data_t tb;
++
++	if ( seconds <= 0.0 )
++		return;
++
++	if ( !tb.denom )
++	{
++		mach_timebase_info( &tb );
++		kq = kqueue();
++	}
++
++	if ( kq >= 0 )
++	{
++		uint64_t deadline = mach_absolute_time() + (uint64_t)( seconds * 1e9 ) * tb.denom / tb.numer;
++		struct timespec limit = { (time_t)seconds + 1, 0 }; // should the timer never come
++		struct kevent64_s ev, out;
++
++		// a timer for a time on the mach_absolute_time clock, used once, with no leeway
++		EV_SET64( &ev, 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT | EV_ENABLE,
++			NOTE_CRITICAL | NOTE_LEEWAY | NOTE_MACHTIME | NOTE_ABSOLUTE, deadline, 0, 0, 0 );
++		int n = kevent64( kq, &ev, 1, &out, 1, 0, &limit );
++
++		// the timer came, the limit passed or a signal ended the wait. A timer the kernel couldn't
++		// set up comes back as an event with EV_ERROR and no wait: that one sleeps below
++		if ( n == 0 || ( n > 0 && !( out.flags & EV_ERROR ) ) || ( n < 0 && errno == EINTR ) )
++			return;
++	}
++
++	usleep( (useconds_t)( MIN( seconds, 0.1 ) * 1e6 ) ); // no timer: an ordinary sleep
++}
++#endif
++
+ bool CEngine::FilterTime( float dt )
+ {
+ 	if ( sv.IsDedicated() && !g_bDedicatedServerBenchmarkMode )
+@@ -305,6 +372,9 @@ void CEngine::Frame( void )
+ 		(void) FilterTime( 0.0f );
+ 		m_flPreviousTime = Sys_FloatTime() - m_flMinFrameTime;
+ 	}
++#if defined( OSX )
++	g_nSourceFrameRunning = 0;
++#endif
+ 
+ 	// Watch for data from the CPU frequency monitoring system and print it to the console.
+ 	const CPUFrequencyResults frequency = GetCPUFrequencyResults();
+@@ -336,6 +406,62 @@ void CEngine::Frame( void )
+ 			m_flFrameTime = host_nexttick;
+ 		}
+ 
++#if defined( OSX )
++		// on macOS the wait below starts frames late. It sleeps until 1.5 ms before the
++		// frame is due and checks the clock for the rest, but the sleep usually ends past that
++		// margin (SourcePreciseSleep), so the frame starts late and the time is lost: fps_max 60 ran
++		// at 54 fps (Metal, M1 Max, macOS 26.7; a profile found the main thread checking the clock in
++		// 1.4% of its samples and asleep in 64%). On a 60 Hz screen that leaves several refreshes a
++		// second without a new picture. Here, as in the Half-Life port's frame limiter: each frame is
++		// due a frame time after the one before it was due (after now, once a whole frame time
++		// late), so a late wake-up costs no frame rate, and the wait is one precise sleep. Two frames
++		// can then start less than a frame time apart, which the code below never allows.
++		if ( !sv.IsDedicated() )
++		{
++			static double s_flSourceDue; // when the next frame is due, on Sys_FloatTime's clock
++
++			// FilterTime( 0 ) sets m_flMinFrameTime from fps_max, and is true when nothing limits
++			// the frame rate (fps_max 0, a timedemo)
++			const bool bSourceNoCap = FilterTime( 0.0f ) || m_flMinFrameTime <= 0.0f;
++
++			// The Metal renderer can time each frame to start just in time for the screen's refresh
++			// it is meant for (togl/metal/mtlbackend.mm, SourceMetalFrameDue, mat_metal_pace): -1 when
++			// it doesn't, 0 to start now, or when to start on the mach_absolute_time clock.
++			typedef double ( *SourceFrameDueFn )( double flCapFrameTime );
++			static SourceFrameDueFn s_pfnSourceFrameDue = ( SourceFrameDueFn )dlsym( RTLD_DEFAULT, "SourceMetalFrameDue" );
++			if ( s_pfnSourceFrameDue )
++			{
++				const double flDue = s_pfnSourceFrameDue( bSourceNoCap ? 0.0 : m_flMinFrameTime );
++				if ( flDue > 0.0 )
++				{
++					SourcePreciseSleep( MIN( flDue - SourceMachSeconds(), 0.1 ) );
++					continue;
++				}
++				if ( flDue == 0.0 )
++				{
++					s_flSourceDue = m_flCurrentTime;
++					break;
++				}
++			}
++
++			if ( bSourceNoCap )
++			{
++				s_flSourceDue = m_flCurrentTime;
++				break;
++			}
++			const double flFrame = m_flMinFrameTime;
++			if ( m_flCurrentTime < s_flSourceDue )
++			{
++				if ( s_flSourceDue - m_flCurrentTime > flFrame )
++					s_flSourceDue = m_flCurrentTime + flFrame; // the limit was raised
++				SourcePreciseSleep( s_flSourceDue - m_flCurrentTime );
++				continue;
++			}
++			s_flSourceDue = ( m_flCurrentTime - s_flSourceDue < flFrame ? s_flSourceDue : m_flCurrentTime ) + flFrame;
++			break;
++		}
++#endif
++
+ 		if ( FilterTime( m_flFrameTime )  )
+ 		{
+ 			// Time to render our frame.
+@@ -373,6 +499,12 @@ void CEngine::Frame( void )
+ 		}
+ 	}
+ 
++#if defined( OSX )
++	g_flSourceFrameStarts[0] = g_flSourceFrameStarts[1];
++	g_flSourceFrameStarts[1] = SourceMachSeconds();
++	g_nSourceFrameRunning = 1;
++#endif
++
+ 	if ( ShouldSerializeAsync() )
+ 	{
+ 		static ConVar *pSyncReportConVar = g_pCVar->FindVar( "fs_report_sync_opens" );

@@ -1,0 +1,94 @@
+diff --git a/appframework/glmrendererinfo_osx.mm b/appframework/glmrendererinfo_osx.mm
+index a36f624..8b3bb12 100644
+--- a/appframework/glmrendererinfo_osx.mm
++++ b/appframework/glmrendererinfo_osx.mm
+@@ -12,6 +12,7 @@
+ #include <OpenGL/gl.h>
+ #include <OpenGL/glext.h>
+ #include <IOKit/IOKitLib.h>
++#include <IOKit/graphics/IOGraphicsTypes.h>
+ 
+ 
+ #undef MIN
+@@ -1564,6 +1565,52 @@ void	GetDriverInfoString_NV( char *driverNameBuf, int driverNameBufLen )
+ 		}
+ 	}
+ 	
++	// with -source-retina the game runs fullscreen at sizes in pixels. The list above is in
++	// points: on a Retina screen it ends at half the panel's width, and the panel's own size is not in
++	// it. Add the size in pixels of every mode that fits the panel, the panel's own among them.
++	if ( CommandLine()->FindParm( "-source-retina" ) )
++	{
++		const void *keys[] = { kCGDisplayShowDuplicateLowResolutionModes };
++		const void *values[] = { kCFBooleanTrue };
++		CFDictionaryRef options = CFDictionaryCreate( NULL, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
++			&kCFTypeDictionaryValueCallBacks );
++		CFArrayRef all = CGDisplayCopyAllDisplayModes( m_info.m_cgDisplayID, options );
++		if ( options )
++			CFRelease( options );
++		if ( all )
++		{
++			// the panel: the mode macOS marks native
++			size_t panelWidth = 0, panelHeight = 0;
++			for ( CFIndex i = 0; i < CFArrayGetCount( all ); i++ )
++			{
++				CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex( all, i );
++				if ( CGDisplayModeGetIOFlags( mode ) & kDisplayModeNativeFlag )
++				{
++					panelWidth = MAX( panelWidth, CGDisplayModeGetPixelWidth( mode ) );
++					panelHeight = MAX( panelHeight, CGDisplayModeGetPixelHeight( mode ) );
++				}
++			}
++			for ( CFIndex i = 0; i < CFArrayGetCount( all ); i++ )
++			{
++				CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex( all, i );
++				const uint width = (uint)CGDisplayModeGetPixelWidth( mode ), height = (uint)CGDisplayModeGetPixelHeight( mode );
++				const uint refresh = (uint)CGDisplayModeGetRefreshRate( mode );
++				if ( !panelWidth || !CGDisplayModeIsUsableForDesktopGUI( mode ) || width < 640 || height < 480 ||
++					 width > panelWidth || height > panelHeight )
++					continue;
++				bool listed = false;
++				FOR_EACH_VEC( *m_modes, j )
++				{
++					const GLMDisplayModeInfoFields &info = (*m_modes)[j]->m_info;
++					listed |= info.m_modePixelWidth == width && info.m_modePixelHeight == height && info.m_modeRefreshHz == refresh;
++				}
++				if ( !listed )
++					m_modes->AddToTail( new GLMDisplayMode( width, height, refresh ) );
++			}
++			CFRelease( all );
++		}
++	}
++
+ 	// now sort the modes
+ 	// primary key is refresh rate
+ 	// secondary key is area
+diff --git a/gameui/OptionsSubVideo.cpp b/gameui/OptionsSubVideo.cpp
+index 0568624..af7899e 100644
+--- a/gameui/OptionsSubVideo.cpp
++++ b/gameui/OptionsSubVideo.cpp
+@@ -1212,6 +1212,24 @@ void COptionsSubVideo::PrepareResolutionList()
+ 		}
+ 	}
+ 
++#if defined( OSX )
++	// with -source-retina, fullscreen runs at sizes in pixels, and the mode list has them up
++	// to the panel's own size (appframework/glmrendererinfo_osx.mm). The desktop's size above is in
++	// points, half the panel's on a Retina screen; the largest mode in the list is the panel.
++	if ( !bWindowed && CommandLine()->FindParm( "-source-retina" ) )
++	{
++		vmode_t *mode = plist;
++		for ( int i = 0; i < count; i++, mode++ )
++		{
++			if ( mode->width * mode->height > desktopWidth * desktopHeight )
++			{
++				desktopWidth = mode->width;
++				desktopHeight = mode->height;
++			}
++		}
++	}
++#endif
++
+ 	// If we are switching to fullscreen, and this isn't the mode we're currently in, then
+ 	//	fake things out so the native fullscreen resolution is selected. Stuck this in
+ 	//	because I assume most people will go fullscreen at native resolution, and it's sometimes

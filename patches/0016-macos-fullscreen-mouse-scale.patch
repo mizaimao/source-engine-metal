@@ -1,0 +1,132 @@
+diff --git a/appframework/sdlmgr.cpp b/appframework/sdlmgr.cpp
+index 09afa1a..4f0f938 100644
+--- a/appframework/sdlmgr.cpp
++++ b/appframework/sdlmgr.cpp
+@@ -390,6 +390,11 @@ private:
+ 
+ 	float m_flMouseXScale;
+ 	float m_flMouseYScale;
++#ifdef OSX
++	int m_nMouseGameWidth;	// fullscreen: the size the game draws at; 0 in a window
++	int m_nMouseGameHeight;
++	void UpdateMouseScale();
++#endif
+ 
+ 	// !!! FIXME: can we rename these from "Cocoa"?
+ 	CThreadMutex m_CocoaEventsMutex;					// use for either queue below
+@@ -468,6 +473,9 @@ static int GetLargestDisplaySize( int& Width, int& Height )
+ 	return nDisplay;
+ }
+ 
++#ifdef OSX
++#endif
++
+ CON_COMMAND( grab_window, "grab/ungrab window." )
+ {
+ 	if ( g_pLauncherMgr && g_pLauncherMgr->GetWindowRef() )
+@@ -577,6 +585,10 @@ InitReturnVal_t CSDLMgr::Init()
+ 	m_lastKnownSwapLimit = -1;
+ 	m_flMouseXScale = 1.0f;
+ 	m_flMouseYScale = 1.0f;
++#ifdef OSX
++	m_nMouseGameWidth = 0;
++	m_nMouseGameHeight = 0;
++#endif
+ 
+ 	m_bGotMouseButtonDown = false;
+ 	m_MouseButtonDownTimeStamp = 0;
+@@ -1086,6 +1098,12 @@ void CSDLMgr::SetCursorPosition( int x, int y )
+ {
+ 	SDLAPP_FUNC;
+ 
++#ifdef OSX
++	// x and y are the game's pixels; the warp takes a window position.
++	UpdateMouseScale();
++	x = ( int )( x / m_flMouseXScale + 0.5f );
++	y = ( int )( y / m_flMouseYScale + 0.5f );
++#endif
+ 	SDL_WarpMouseInWindow(m_Window, x, y);
+ }
+ 
+@@ -1484,6 +1502,10 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
+ 
+ 		m_flMouseXScale = ( float )nWidth / ( float )mode.w;
+ 		m_flMouseYScale = ( float )nHeight / ( float )mode.h;
++#ifdef OSX
++		m_nMouseGameWidth = nWidth;
++		m_nMouseGameHeight = nHeight;
++#endif
+ 	}
+ 	else
+ 	{
+@@ -1494,6 +1516,10 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
+ 		mode.driverdata = 0;
+ 		m_flMouseXScale = 1.0f;
+ 		m_flMouseYScale = 1.0f;
++#ifdef OSX
++		m_nMouseGameWidth = 0;
++		m_nMouseGameHeight = 0;
++#endif
+ 	}
+ 
+ 	SDL_SetWindowDisplayMode( m_Window, &mode );
+@@ -1543,6 +1569,39 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
+ }
+ 
+ 
++#ifdef OSX
++// fullscreen stretches the game's picture over the whole window, so a mouse position in the
++// window (macOS points) maps to the game's pixels by the game's size over the window's size. Upstream
++// divides by the desktop size instead, which is only right when the window covers the whole display.
++void CSDLMgr::UpdateMouseScale()
++{
++	if ( m_nMouseGameWidth <= 0 || m_nMouseGameHeight <= 0 )
++		return;
++	int width = 0, height = 0;
++	SDL_GetWindowSize( m_Window, &width, &height );
++	if ( width <= 0 || height <= 0 )
++		return;
++	const float flX = ( float )m_nMouseGameWidth / ( float )width;
++	const float flY = ( float )m_nMouseGameHeight / ( float )height;
++	static int s_nLoggedSize[4];	// game and window size in the last line printed
++	if ( s_nLoggedSize[0] != m_nMouseGameWidth || s_nLoggedSize[1] != m_nMouseGameHeight ||
++		 s_nLoggedSize[2] != width || s_nLoggedSize[3] != height )
++	{
++		s_nLoggedSize[0] = m_nMouseGameWidth;
++		s_nLoggedSize[1] = m_nMouseGameHeight;
++		s_nLoggedSize[2] = width;
++		s_nLoggedSize[3] = height;
++		SDL_DisplayMode mode;
++		if ( SDL_GetDesktopDisplayMode( sdl_displayindex.GetInt(), &mode ) != 0 )
++			mode.w = mode.h = 0;
++		Msg( "Source mouse: game %dx%d over a %dx%d window (desktop %dx%d), scale %.4f x %.4f\n",
++			m_nMouseGameWidth, m_nMouseGameHeight, width, height, mode.w, mode.h, flX, flY );
++	}
++	m_flMouseXScale = flX;
++	m_flMouseYScale = flY;
++}
++#endif
++
+ void CSDLMgr::MoveWindow( int x, int y )
+ {
+ 	SDLAPP_FUNC;
+@@ -1799,6 +1858,9 @@ void CSDLMgr::PumpWindowsMessageLoop()
+ 
+ 				CCocoaEvent theEvent;
+ 				theEvent.m_EventType = CocoaEvent_MouseMove;
++#ifdef OSX
++				UpdateMouseScale();
++#endif
+ 				theEvent.m_MousePos[0] = event.motion.x * m_flMouseXScale;
+ 				theEvent.m_MousePos[1] = event.motion.y * m_flMouseYScale;
+ 				theEvent.m_MouseButtonFlags = m_mouseButtons;
+@@ -1875,6 +1937,9 @@ void CSDLMgr::PumpWindowsMessageLoop()
+ 
+ 				CCocoaEvent theEvent;
+ 				theEvent.m_EventType = (bPressed) ? CocoaEvent_MouseButtonDown : CocoaEvent_MouseButtonUp;
++#ifdef OSX
++				UpdateMouseScale();
++#endif
+ 				theEvent.m_MousePos[0] = event.button.x * m_flMouseXScale;
+ 				theEvent.m_MousePos[1] = event.button.y * m_flMouseYScale;
+ 				theEvent.m_MouseButtonFlags = m_mouseButtons;

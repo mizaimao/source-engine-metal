@@ -1,0 +1,35 @@
+diff --git a/appframework/sdlmgr.cpp b/appframework/sdlmgr.cpp
+index 42e208b..09afa1a 100644
+--- a/appframework/sdlmgr.cpp
++++ b/appframework/sdlmgr.cpp
+@@ -353,6 +353,7 @@ private:
+ 
+ 	bool m_bCursorVisible;
+ 	bool m_bSetMouseVisibleCalled;
++	bool m_bRaisedForGrab;
+ 	SDL_Cursor *m_hCursor;
+ 	bool m_bSetMouseCursorCalled;
+ 
+@@ -546,6 +547,7 @@ InitReturnVal_t CSDLMgr::Init()
+ 
+ 	m_bCursorVisible = true;
+ 	m_bSetMouseVisibleCalled = false;
++	m_bRaisedForGrab = false;
+ 	m_hCursor = NULL;
+ 	m_bSetMouseCursorCalled = false;
+ 
+@@ -1177,10 +1179,13 @@ void CSDLMgr::OnFrameRendered()
+ 		SDL_ShowCursor( m_bCursorVisible ? 1 : 0 );
+ 
+ 		// force non-fullscreen windows to the foreground if grabbed, so you can't get your mouse locked to something in the background.
+-		if ( bWindowGrab && !m_bFullScreen )
++		// Only when the grab starts: the cursor code hides the cursor every frame, and on macOS each raise
++		// asks the window server to activate the app (about 1 ms a frame in a timedemo).
++		if ( bWindowGrab && !m_bFullScreen && !m_bRaisedForGrab )
+ 		{
+ 			SDL_RaiseWindow( m_Window );
+ 		}
++		m_bRaisedForGrab = bWindowGrab && !m_bFullScreen;
+ 
+ 		m_bSetMouseVisibleCalled = false;
+ 	}

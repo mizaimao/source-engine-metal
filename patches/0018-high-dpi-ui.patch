@@ -1,0 +1,1002 @@
+diff --git a/common/vgui_surfacelib/FontAmalgam.h b/common/vgui_surfacelib/FontAmalgam.h
+index f7fbbfc..9965b21 100644
+--- a/common/vgui_surfacelib/FontAmalgam.h
++++ b/common/vgui_surfacelib/FontAmalgam.h
+@@ -61,12 +61,31 @@ public:
+ 	// clears the fonts
+ 	void RemoveAll();
+ 
++	// high-DPI. Pixels per UI unit the glyphs were made at (CFontManager::SetRasterScale)
++	float GetRasterScale() const { return m_flSourceRasterScale; }
++	void SetRasterScale( float flScale ) { m_flSourceRasterScale = flScale; }
++	// The same fonts at the size asked for, when the raster scale isn't 1: text is sized and spaced by these, so it
++	// is laid out as at scale 1, and drawn with the scaled glyphs.
++	void SetMetricsFont( int i, font_t *pFont ) { m_Fonts[i].metrics = pFont; }
++	bool HasMetricsFonts() { return m_Fonts.Count() > 0 && m_Fonts[0].metrics != NULL; }
++	font_t *GetMetricsFontForChar( int ch )
++	{
++		font_t *pFont = GetFontForChar( ch );
++		for ( int i = 0; i < m_Fonts.Count(); i++ )
++			if ( m_Fonts[i].font == pFont && m_Fonts[i].metrics )
++				return m_Fonts[i].metrics;
++		return pFont;
++	}
++	font_t *GetMetricsFont() { return m_Fonts.Count() > 0 ? m_Fonts[0].metrics : NULL; }
++
+ private:
++	float m_flSourceRasterScale = 1.0f;
+ 	struct TFontRange
+ 	{
+ 		int lowRange;
+ 		int highRange;
+ 		font_t *font;
++		font_t *metrics = NULL; // high-DPI, see SetMetricsFont
+ 	};
+ 
+ 	CUtlVector<TFontRange> m_Fonts;
+diff --git a/common/vgui_surfacelib/FontManager.h b/common/vgui_surfacelib/FontManager.h
+index b6b10b8..f737b56 100644
+--- a/common/vgui_surfacelib/FontManager.h
++++ b/common/vgui_surfacelib/FontManager.h
+@@ -45,6 +45,13 @@ public:
+ 	void ClearAllFonts();
+ 
+ 	HFont CreateFont();
++
++	// high-DPI. Fonts made after this are drawn at this many pixels per UI unit, and the
++	// sizes reported for them are in UI units: the same size as before, with sharper glyphs.
++	void SetRasterScale( float flScale ) { m_flSourceRasterScale = flScale; }
++	float GetRasterScale() const { return m_flSourceRasterScale; }
++	float GetFontRasterScale( HFont font ) { return m_FontAmalgams.IsValidIndex( font ) ? m_FontAmalgams[font].GetRasterScale() : 1.0f; }
++
+ 	bool SetFontGlyphSet(HFont font, const char *windowsFontName, int tall, int weight, int blur, int scanlines, int flags);
+ 	bool SetFontGlyphSet(HFont font, const char *windowsFontName, int tall, int weight, int blur, int scanlines, int flags, int nRangeMin, int nRangeMax);
+ 	bool SetBitmapFontGlyphSet(HFont font, const char *windowsFontName, float scalex, float scaley, int flags);
+@@ -88,6 +95,7 @@ public:
+ 
+ private:
+ 	bool IsFontForeignLanguageCapable(const char *windowsFontName);
++	bool SourceAddGlyphSet(HFont font, const char *windowsFontName, int tall, int weight, int blur, int scanlines, int flags, int nRangeMin, int nRangeMax);
+ 	font_t *CreateOrFindWin32Font(const char *windowsFontName, int tall, int weight, int blur, int scanlines, int flags);
+ 	CBitmapFont *CreateOrFindBitmapFont(const char *windowsFontName, float scalex, float scaley, int flags);
+ 	const char *GetFallbackFontName(const char *windowsFontName);
+@@ -95,6 +103,7 @@ private:
+ 
+ 	CUtlVector<CFontAmalgam> m_FontAmalgams;
+ 	CUtlVector<font_t *> m_Win32Fonts;
++	float m_flSourceRasterScale = 1.0f;
+ 
+ #ifdef POSIX
+ 	FT_Library library; 
+diff --git a/engine/cdll_engine_int.cpp b/engine/cdll_engine_int.cpp
+index f986a20..ed21aea 100644
+--- a/engine/cdll_engine_int.cpp
++++ b/engine/cdll_engine_int.cpp
+@@ -660,10 +660,28 @@ bool CEngineClient::CopyLocalFile( const char *source, const char *destination )
+ 	return ::COM_CopyFile( source, destination );
+ }
+ 
++#if defined( OSX )
++#include <dlfcn.h>
++#endif
++
+ void CEngineClient::GetScreenSize( int& w, int &h )
+ {
+ 	CMatRenderContextPtr pRenderContext( materials );
+ 	pRenderContext->GetWindowSize( w, h );
++#if defined( OSX )
++	// high-DPI. In vgui's UI units (vguimatsurface/Cursor.cpp, SourceUIScale): the client's mouse
++	// code centres and clamps the vgui cursor with this size.
++	typedef float ( *SourceUIScaleFn )();
++	static SourceUIScaleFn s_pfnScale;
++	if ( !s_pfnScale )
++		s_pfnScale = ( SourceUIScaleFn )dlsym( RTLD_DEFAULT, "SourceVGuiUIScale" );
++	const float flScale = s_pfnScale ? s_pfnScale() : 1.0f;
++	if ( flScale > 1.0f )
++	{
++		w = ( int )( w / flScale + 0.5f );
++		h = ( int )( h / flScale + 0.5f );
++	}
++#endif
+ }
+ 
+ void CEngineClient::ServerCmd( const char *szCmdString, bool bReliable )
+diff --git a/engine/console.cpp b/engine/console.cpp
+index 95dce89..6a3d325 100644
+--- a/engine/console.cpp
++++ b/engine/console.cpp
+@@ -845,6 +845,14 @@ CConPanel::CConPanel( vgui::Panel *parent ) : CBasePanel( parent, "CConPanel" )
+ {
+ 	// Full screen assumed
+ 	SetSize( videomode->GetModeStereoWidth(), videomode->GetModeStereoHeight() );
++#if defined( OSX )
++	{
++		// high-DPI, in UI units (vguimatsurface/Cursor.cpp, SourceUIScale)
++		int w, h;
++		vgui::surface()->GetScreenSize( w, h );
++		SetSize( w, h );
++	}
++#endif
+ 	SetPos( 0, 0 );
+ 	SetVisible( true );
+ 	SetMouseInputEnabled( false );
+@@ -1214,9 +1222,13 @@ int CConPanel::ProcessNotifyLines( int &left, int &top, int &right, int &bottom,
+ 			int fontTall = vgui::surface()->GetFontTall( m_hFontFixed ) + 1;
+ 
+ 			len = DrawTextLen( font, da_notify[i].szNotify );
+-			x = videomode->GetModeStereoWidth() - 10 - len;
++			int nScreenWide = videomode->GetModeStereoWidth(), nScreenTall = videomode->GetModeStereoHeight();
++#if defined( OSX )
++			vgui::surface()->GetScreenSize( nScreenWide, nScreenTall ); // high-DPI, in UI units
++#endif
++			x = nScreenWide - 10 - len;
+ 
+-			if ( y + fontTall > videomode->GetModeStereoHeight() - 20 )
++			if ( y + fontTall > nScreenTall - 20 )
+ 				return count;
+ 
+ 			count++;
+diff --git a/engine/sys_getmodes.cpp b/engine/sys_getmodes.cpp
+index 41a9eb5..b0c237f 100644
+--- a/engine/sys_getmodes.cpp
++++ b/engine/sys_getmodes.cpp
+@@ -332,13 +332,34 @@ int CVideoMode_Common::GetModeStereoHeight( void ) const
+ // Returns the video mode full screen UI width + height.
+ //-----------------------------------------------------------------------------
+ 
++#if defined( OSX )
++#include <dlfcn.h>
++// high-DPI. vgui lays the UI out in UI units, the pixels divided by a scale
++// (vguimatsurface/Cursor.cpp, SourceUIScale), and the engine's full-screen panels use this size.
++static int SourceUIUnits( int nPixels )
++{
++	typedef float ( *SourceUIScaleFn )();
++	static SourceUIScaleFn s_pfnScale;
++	if ( !s_pfnScale )
++		s_pfnScale = ( SourceUIScaleFn )dlsym( RTLD_DEFAULT, "SourceVGuiUIScale" );
++	const float flScale = s_pfnScale ? s_pfnScale() : 1.0f;
++	return flScale > 1.0f ? ( int )( nPixels / flScale + 0.5f ) : nPixels;
++}
++#endif
++
+ int CVideoMode_Common::GetModeUIWidth( void ) const
+ {
++#if defined( OSX )
++	return SourceUIUnits( m_nUIWidth );
++#endif
+ 	return m_nUIWidth;
+ }
+ 
+ int CVideoMode_Common::GetModeUIHeight( void ) const
+ {
++#if defined( OSX )
++	return SourceUIUnits( m_nUIHeight );
++#endif
+     return m_nUIHeight;
+ }
+ 
+diff --git a/engine/vgui_baseui_interface.cpp b/engine/vgui_baseui_interface.cpp
+index 9fa8c89..a41feb5 100644
+--- a/engine/vgui_baseui_interface.cpp
++++ b/engine/vgui_baseui_interface.cpp
+@@ -1716,7 +1716,66 @@ void CEngineVGui::Paint( PaintMode_t mode )
+ 		int x, y, w, h;
+ 		CMatRenderContextPtr pRenderContext( materials );
+ 		pRenderContext->GetViewport( x, y, w, h );
++#if defined( OSX )
++		// high-DPI. vgui lays the UI out in UI units (vguimatsurface/Cursor.cpp, SourceUIScale): the
++		// surface gives the viewport in them.
++		vgui::surface()->GetScreenSize( w, h );
++#endif
+ 		panel->SetBounds(0, 0, w, h); // ignore x and y here because the viewport takes care of that
++#if defined( OSX )
++		vgui::Panel *pFullScreen[] = { staticClientDLLPanel, staticClientDLLToolsPanel, staticEngineToolsPanel,
++			staticGameUIPanel, staticGameDLLPanel, staticFocusOverlayPanel };
++		for ( vgui::Panel *pChild : pFullScreen )
++		{
++			if ( !pChild )
++				continue;
++			int cx, cy, cw, ch;
++			pChild->GetBounds( cx, cy, cw, ch );
++			if ( cx == 0 && cy == 0 && cw == w && ch == h )
++				continue;
++			pChild->SetBounds( 0, 0, w, h );
++			static int s_nLogged;
++			if ( ++s_nLogged > 20 )
++				continue;
++			// to the console, and to stderr, which the launch script writes to game.log (20 at most)
++			char szLine[256];
++			Q_snprintf( szLine, sizeof( szLine ), "Source UI: %s was %dx%d at %d,%d, set to the screen's %dx%d\n",
++				pChild->GetName(), cw, ch, cx, cy, w, h );
++			Msg( "%s", szLine );
++			fputs( szLine, stderr );
++		}
++		// 30 frames after the screen size changes, report the large panels at 0,0 just under them that did not
++		// follow (the game menu, the HUD's viewport): what to look at if a menu is clipped again.
++		static int s_nLastW, s_nLastH, s_nCheckIn;
++		if ( w != s_nLastW || h != s_nLastH )
++		{
++			s_nLastW = w;
++			s_nLastH = h;
++			s_nCheckIn = 30;
++		}
++		else if ( s_nCheckIn > 0 && --s_nCheckIn == 0 )
++		{
++			for ( vgui::Panel *pParent : pFullScreen )
++			{
++				for ( int i = 0; pParent && i < pParent->GetChildCount(); ++i )
++				{
++					vgui::Panel *pChild = pParent->GetChild( i );
++					int cx, cy, cw, ch;
++					if ( !pChild || !pChild->IsVisible() )
++						continue;
++					pChild->GetBounds( cx, cy, cw, ch );
++					static int s_nReported;
++					if ( cx != 0 || cy != 0 || ( cw == w && ch == h ) || cw < w / 2 || ch < h / 2 || ++s_nReported > 20 )
++						continue;
++					char szLine[256];
++					Q_snprintf( szLine, sizeof( szLine ), "Source UI: %s in %s is %dx%d on a %dx%d screen\n",
++						pChild->GetName(), pParent->GetName(), cw, ch, w, h );
++					Msg( "%s", szLine );
++					fputs( szLine, stderr );
++				}
++			}
++		}
++#endif
+ 	}
+ 
+ 	panel->Repaint();
+diff --git a/game/client/cstrike/clientmode_csnormal.cpp b/game/client/cstrike/clientmode_csnormal.cpp
+index 87b5cc5..1095a0e 100644
+--- a/game/client/cstrike/clientmode_csnormal.cpp
++++ b/game/client/cstrike/clientmode_csnormal.cpp
+@@ -54,6 +54,25 @@
+ #include "history_resource.h"
+ #include "cs_client_gamestats.h"
+ 
++#ifdef OSX
++// high-DPI. vgui places panels in UI units, the window's pixels divided by a scale
++// (vguimatsurface/Cursor.cpp, SourceUIScale); a 3D view is placed in pixels.
++static void SourceUIToPixels( int &x, int &y, int &w, int &h )
++{
++	int nScreenWide, nScreenTall, nPixelsWide, nPixelsTall;
++	engine->GetScreenSize( nScreenWide, nScreenTall ); // the window in UI units
++	CMatRenderContextPtr pRenderContext( materials );
++	pRenderContext->GetWindowSize( nPixelsWide, nPixelsTall );
++	if ( nScreenWide <= 0 || nScreenTall <= 0 || nScreenWide >= nPixelsWide )
++		return;
++	const int x1 = ( x + w ) * nPixelsWide / nScreenWide, y1 = ( y + h ) * nPixelsTall / nScreenTall;
++	x = x * nPixelsWide / nScreenWide;
++	y = y * nPixelsTall / nScreenTall;
++	w = x1 - x;
++	h = y1 - y;
++}
++#endif
++
+ // [tj] We need to forward declare this, since the definition is all inside the implementation file 
+ class CHudHintDisplay;
+  
+@@ -1009,6 +1028,9 @@ void ClientModeCSNormal::PostRenderVGui()
+ 			y += 5;
+ 			w -= 2;
+ 			h -= 10;
++#ifdef OSX
++			SourceUIToPixels( x, y, w, h );
++#endif
+ 
+ 			UpdateClassImageEntity( g_ClassImagePanels[i]->m_ModelName, x, y, w, h );
+ 			return;
+diff --git a/game/client/game_controls/basemodelpanel.cpp b/game/client/game_controls/basemodelpanel.cpp
+index 2058873..7551e39 100644
+--- a/game/client/game_controls/basemodelpanel.cpp
++++ b/game/client/game_controls/basemodelpanel.cpp
+@@ -32,6 +32,25 @@
+ 
+ #include "basemodelpanel.h"
+ 
++#ifdef OSX
++// high-DPI. vgui places panels in UI units, the window's pixels divided by a scale
++// (vguimatsurface/Cursor.cpp, SourceUIScale); a 3D view is placed in pixels.
++static void SourceUIToPixels( int &x, int &y, int &w, int &h )
++{
++	int nScreenWide, nScreenTall, nPixelsWide, nPixelsTall;
++	engine->GetScreenSize( nScreenWide, nScreenTall ); // the window in UI units
++	CMatRenderContextPtr pRenderContext( materials );
++	pRenderContext->GetWindowSize( nPixelsWide, nPixelsTall );
++	if ( nScreenWide <= 0 || nScreenTall <= 0 || nScreenWide >= nPixelsWide )
++		return;
++	const int x1 = ( x + w ) * nPixelsWide / nScreenWide, y1 = ( y + h ) * nPixelsTall / nScreenTall;
++	x = x * nPixelsWide / nScreenWide;
++	y = y * nPixelsTall / nScreenTall;
++	w = x1 - x;
++	h = y1 - y;
++}
++#endif
++
+ bool UseHWMorphModels();
+ 
+ 
+@@ -603,8 +622,12 @@ void CModelPanel::Paint()
+ 
+ 	// Now draw it.
+ 	CViewSetup view;
+-	view.x = x + m_pModelInfo->m_vecViewportOffset.x + viewportX; // we actually want to offset by the 
+-	view.y = y + m_pModelInfo->m_vecViewportOffset.y + viewportY; // viewport origin here because Push3DView expects global coords below
++	int nViewX = x + m_pModelInfo->m_vecViewportOffset.x, nViewY = y + m_pModelInfo->m_vecViewportOffset.y;
++#ifdef OSX
++	SourceUIToPixels( nViewX, nViewY, w, h );
++#endif
++	view.x = nViewX + viewportX; // we actually want to offset by the 
++	view.y = nViewY + viewportY; // viewport origin here because Push3DView expects global coords below
+ 	view.width = w;
+ 	view.height = h;
+ 
+diff --git a/game/client/viewrender.cpp b/game/client/viewrender.cpp
+index 704f071..56694df 100644
+--- a/game/client/viewrender.cpp
++++ b/game/client/viewrender.cpp
+@@ -2262,17 +2262,32 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
+ 		// paint the vgui screen
+ 		VGui_PreRender();
+ 
++		// high-DPI. vgui lays the UI out in UI units, the pixels divided by a scale
++		// (vguimatsurface/Cursor.cpp, SourceUIScale): the view's size in them.
++		int nSourceUIWide = viewWidth, nSourceUITall = viewHeight;
++		{
++			int nScreenWide, nScreenTall, nPixelsWide, nPixelsTall;
++			engine->GetScreenSize( nScreenWide, nScreenTall ); // the window in UI units
++			CMatRenderContextPtr pSourceRenderContext( materials );
++			pSourceRenderContext->GetWindowSize( nPixelsWide, nPixelsTall );
++			if ( nPixelsWide > 0 && nPixelsTall > 0 && nScreenWide > 0 && nScreenWide < nPixelsWide )
++			{
++				nSourceUIWide = viewWidth * nScreenWide / nPixelsWide;
++				nSourceUITall = viewHeight * nScreenTall / nPixelsTall;
++			}
++		}
++
+ 		// Make sure the client .dll root panel is at the proper point before doing the "SolveTraverse" calls
+ 		vgui::VPANEL root = enginevgui->GetPanel( PANEL_CLIENTDLL );
+ 		if ( root != 0 )
+ 		{
+-			vgui::ipanel()->SetSize( root, viewWidth, viewHeight );
++			vgui::ipanel()->SetSize( root, nSourceUIWide, nSourceUITall );
+ 		}
+ 		// Same for client .dll tools
+ 		root = enginevgui->GetPanel( PANEL_CLIENTDLL_TOOLS );
+ 		if ( root != 0 )
+ 		{
+-			vgui::ipanel()->SetSize( root, viewWidth, viewHeight );
++			vgui::ipanel()->SetSize( root, nSourceUIWide, nSourceUITall );
+ 		}
+ 
+ 		// The crosshair, etc. needs to get at the current setup stuff
+diff --git a/gameui/BasePanel.cpp b/gameui/BasePanel.cpp
+index b9f0bb0..6b05d35 100644
+--- a/gameui/BasePanel.cpp
++++ b/gameui/BasePanel.cpp
+@@ -150,7 +150,11 @@ void CGameMenuItem::ApplySchemeSettings(IScheme *pScheme)
+ 	SetDepressedBorder(NULL);
+ 	SetKeyFocusBorder(NULL);
+ 
+-	vgui::HFont hMainMenuFont = pScheme->GetFont( "MainMenuFont", IsProportional() );
++	bool bProportional = IsProportional();
++#ifdef OSX
++	bProportional = true;
++#endif
++	vgui::HFont hMainMenuFont = pScheme->GetFont( "MainMenuFont", bProportional );
+ 
+ 	if ( hMainMenuFont )
+ 	{
+@@ -158,7 +162,7 @@ void CGameMenuItem::ApplySchemeSettings(IScheme *pScheme)
+ 	}
+ 	else
+ 	{
+-		SetFont( pScheme->GetFont( "MenuLarge", IsProportional() ) );
++		SetFont( pScheme->GetFont( "MenuLarge", bProportional ) );
+ 	}
+ 	SetTextInset(0, 0);
+ 	SetArmedSound("UI/buttonrollover.wav");
+@@ -340,8 +344,13 @@ public:
+ 		BaseClass::ApplySchemeSettings(pScheme);
+ 
+ 		int height = atoi(pScheme->GetResourceString("MainMenu.MenuItemHeight"));
++#ifdef OSX
++		// as far apart as the items' proportional font is tall (CGameMenuItem::ApplySchemeSettings)
++		height = scheme()->GetProportionalScaledValue( height );
++#else
+ 		if( IsProportional() )
+ 			height = scheme()->GetProportionalScaledValue( height );
++#endif
+ 
+ 		// make fully transparent
+ 		SetMenuItemHeight(height);
+@@ -1805,6 +1814,14 @@ void CBasePanel::ApplySchemeSettings(IScheme *pScheme)
+ 	int i;
+ 	BaseClass::ApplySchemeSettings(pScheme);
+ 
++#ifdef OSX
++	// high-DPI. The title (the COUNTER-STRIKE logo) sets its alpha to 0 each time the scheme is
++	// applied (CBackgroundMenuButton::ApplySchemeSettings), as after every change of screen size, and OnThink
++	// fades it in only when a dialog opens or closes: with none open the logo stayed gone after a resolution
++	// change or a move to a display with another UI scale (2026-12-08). Have OnThink fade it in again.
++	m_bForceTitleTextUpdate = true;
++#endif
++
+ 	m_iGameMenuInset = atoi(pScheme->GetResourceString("MainMenu.Inset"));
+ 	m_iGameMenuInset *= 2;
+ 
+diff --git a/vgui2/vgui_controls/Frame.cpp b/vgui2/vgui_controls/Frame.cpp
+index eec463a..1019060 100644
+--- a/vgui2/vgui_controls/Frame.cpp
++++ b/vgui2/vgui_controls/Frame.cpp
+@@ -2312,6 +2312,16 @@ void Frame::OnScreenSizeChanged(int iOldWide, int iOldTall)
+ 	int x, y, wide, tall;
+ 	GetBounds(x, y, wide, tall);
+ 
++#ifdef OSX
++	// high-DPI. A change of UI scale (a move to a display with another scale, or a new resolution)
++	// changes the screen's size in units, and a dialog kept its place in units: one in the middle ended up off
++	// centre (2026-12-08). Keep its place in the space around it instead, so one in the middle stays there.
++	if ( iOldWide > wide && iNewWide != iOldWide )
++		x = (int)( (float)x * ( iNewWide - wide ) / ( iOldWide - wide ) + 0.5f );
++	if ( iOldTall > tall && iNewTall != iOldTall )
++		y = (int)( (float)y * ( iNewTall - tall ) / ( iOldTall - tall ) + 0.5f );
++#endif
++
+ 	// make sure the bottom-right corner is on the screen first
+ 	if (x + wide > iNewWide)
+ 	{
+diff --git a/vgui2/vgui_surfacelib/FontManager.cpp b/vgui2/vgui_surfacelib/FontManager.cpp
+index 870113a..02d1f78 100644
+--- a/vgui2/vgui_surfacelib/FontManager.cpp
++++ b/vgui2/vgui_surfacelib/FontManager.cpp
+@@ -5,6 +5,7 @@
+ //=====================================================================================//
+ 
+ #include <locale.h>
++#include <math.h>
+ #include "vgui_surfacelib/BitmapFont.h"
+ #include "vgui_surfacelib/FontManager.h"
+ #include <vgui/ISurface.h>
+@@ -15,6 +16,12 @@
+ 
+ static CFontManager s_FontManager;
+ 
++// high-DPI. A size in glyph pixels in UI units (SetRasterScale), rounded.
++static int SourceToUI( int nPixels, float flScale )
++{
++	return flScale == 1.0f ? nPixels : (int)floorf( nPixels / flScale + 0.5f );
++}
++
+ #ifdef WIN32
+ extern bool s_bSupportsUnicode;
+ #endif
+@@ -128,6 +135,26 @@ bool CFontManager::SetFontGlyphSet(HFont font, const char *windowsFontName, int
+ 		m_FontAmalgams[font].RemoveAll();
+ 	}
+ 
++	// high-DPI. The glyphs are made at the raster scale (pixels per UI unit), and the sizes
++	// this class reports for the font come from the same fonts at the size asked for, so text is laid out
++	// as at scale 1. Glyph cells must stay under 240 pixels tall.
++	float flRasterScale = m_flSourceRasterScale;
++	if ( flRasterScale > 1.0f && tall > 0 && tall * flRasterScale > 240.0f )
++		flRasterScale = 240.0f / tall > 1.0f ? 240.0f / tall : 1.0f;
++	m_FontAmalgams[font].SetRasterScale( flRasterScale );
++	if ( flRasterScale == 1.0f )
++		return SourceAddGlyphSet( font, windowsFontName, tall, weight, blur, scanlines, flags, nRangeMin, nRangeMax );
++	if ( !SourceAddGlyphSet( font, windowsFontName, (int)( tall * flRasterScale + 0.5f ), weight,
++							(int)( blur * flRasterScale + 0.5f ), (int)( scanlines * flRasterScale + 0.5f ), flags,
++							nRangeMin, nRangeMax ) )
++		return false;
++	for ( int i = 0; i < m_FontAmalgams[font].GetCount(); i++ )
++		m_FontAmalgams[font].SetMetricsFont( i, CreateOrFindWin32Font( m_FontAmalgams[font].GetFontName( i ), tall, weight, blur, scanlines, flags ) );
++	return true;
++}
++
++bool CFontManager::SourceAddGlyphSet(HFont font, const char *windowsFontName, int tall, int weight, int blur, int scanlines, int flags, int nRangeMin, int nRangeMax)
++{
+ 	bool bForceSingleFontForXbox = false;
+ 	if ( IsX360() )
+ 	{
+@@ -243,6 +270,7 @@ bool CFontManager::SetBitmapFontGlyphSet(HFont font, const char *windowsFontName
+ 		m_FontAmalgams[font].RemoveAll();
+ 	}
+ 
++	m_FontAmalgams[font].SetRasterScale( 1.0f ); // bitmap glyphs keep their size
+ 	CBitmapFont *winFont = CreateOrFindBitmapFont( windowsFontName, scalex, scaley, flags );
+ 	if ( winFont )
+ 	{
+@@ -427,7 +455,8 @@ void CFontManager::GetCharABCwide(HFont font, int ch, int &a, int &b, int &c)
+ 		return;
+ 	}
+ 
+-	font_t *winFont = m_FontAmalgams[font].GetFontForChar(ch);
++	// high-DPI. The widths of the font at the size asked for (SetFontGlyphSet).
++	font_t *winFont = m_FontAmalgams[font].GetMetricsFontForChar(ch);
+ 	if (winFont)
+ 	{
+ 		winFont->GetCharABCWidths(ch, a, b, c);
+@@ -436,7 +465,7 @@ void CFontManager::GetCharABCwide(HFont font, int ch, int &a, int &b, int &c)
+ 	{
+ 		// no font for this range, just use the default width
+ 		a = c = 0;
+-		b = m_FontAmalgams[font].GetFontMaxWidth();
++		b = SourceToUI( m_FontAmalgams[font].GetFontMaxWidth(), m_FontAmalgams[font].GetRasterScale() );
+ 	}
+ }
+ 
+@@ -445,7 +474,9 @@ void CFontManager::GetCharABCwide(HFont font, int ch, int &a, int &b, int &c)
+ //-----------------------------------------------------------------------------
+ int CFontManager::GetFontTall(HFont font)
+ {
+-	return m_FontAmalgams[font].GetFontHeight();
++	// high-DPI, the font at the size asked for (SetFontGlyphSet)
++	font_t *pMetrics = m_FontAmalgams[font].GetMetricsFont();
++	return pMetrics ? pMetrics->GetHeight() : m_FontAmalgams[font].GetFontHeight();
+ }
+ 
+ //-----------------------------------------------------------------------------
+@@ -453,7 +484,8 @@ int CFontManager::GetFontTall(HFont font)
+ //-----------------------------------------------------------------------------
+ int CFontManager::GetFontTallRequested(HFont font)
+ {
+-	return m_FontAmalgams[font].GetFontHeightRequested();
++	font_t *pMetrics = m_FontAmalgams[font].GetMetricsFont();
++	return pMetrics ? pMetrics->GetHeightRequested() : m_FontAmalgams[font].GetFontHeightRequested();
+ }
+ 
+ //-----------------------------------------------------------------------------
+@@ -461,7 +493,7 @@ int CFontManager::GetFontTallRequested(HFont font)
+ //-----------------------------------------------------------------------------
+ int CFontManager::GetFontAscent(HFont font, wchar_t wch)
+ {
+-	font_t *winFont = m_FontAmalgams[font].GetFontForChar(wch);
++	font_t *winFont = m_FontAmalgams[font].GetMetricsFontForChar(wch);
+ 	if ( winFont )
+ 	{
+ 		return winFont->GetAscent();
+@@ -735,21 +767,24 @@ void CFontManager::GetKernedCharWidth( vgui::HFont font, wchar_t ch, wchar_t chB
+ 	if ( font == vgui::INVALID_FONT )
+ 		return;
+ 		
++	const float flScale = m_FontAmalgams[font].GetRasterScale();
+ 	font_t *pFont = m_FontAmalgams[font].GetFontForChar(ch);
+ 	if ( !pFont )
+ 	{
+ 		// no font for this range, just use the default width
+ 		flabcA = 0.0f;
+-		wide = m_FontAmalgams[font].GetFontMaxWidth();
++		wide = m_FontAmalgams[font].GetFontMaxWidth() / flScale;
+ 		return;
+ 	}
+-	
++
+ 	if ( m_FontAmalgams[font].GetFontForChar( chBefore ) != pFont )
+ 		chBefore = 0;
+-	
++
+ 	if ( m_FontAmalgams[font].GetFontForChar( chAfter ) != pFont )
+ 		chAfter = 0;
+ 
++	// high-DPI. The widths of the font at the size asked for (SetFontGlyphSet).
++	pFont = m_FontAmalgams[font].GetMetricsFontForChar( ch );
+ #ifdef POSIX
+ 	pFont->GetKernedCharWidth( ch, chBefore, chAfter, wide, flabcA, flabcC );
+ #else
+diff --git a/vguimatsurface/Cursor.cpp b/vguimatsurface/Cursor.cpp
+index 5451541..47e6d98 100644
+--- a/vguimatsurface/Cursor.cpp
++++ b/vguimatsurface/Cursor.cpp
+@@ -35,6 +35,8 @@
+ 
+ #include "inputsystem/iinputsystem.h"
+ 
++#include <math.h>
++
+ // memdbgon must be the last include file in a .cpp file!!!
+ #include "tier0/memdbgon.h"
+ 
+@@ -476,8 +478,84 @@ bool IsCursorLocked()
+ //-----------------------------------------------------------------------------
+ // handles mouse movement
+ //-----------------------------------------------------------------------------
++//-----------------------------------------------------------------------------
++// high-DPI. With -source-retina the window is in points and the game draws in pixels: at
++// 2560x1600 on a 1710x1074 window, upstream lays the menus and text out in pixels, so they come out at
++// two thirds of their size. Here they are laid out in UI units, the backbuffer's size divided by this
++// scale (about the window's size in points), drawn scaled by it, and text is made at the pixel size
++// (vgui_surfacelib/FontManager.cpp). -source-ui-scale sets the scale; 1 turns this off.
++//-----------------------------------------------------------------------------
++static float s_flSourceUIScale = 1.0f;
++static bool s_bSourceUIScaleChanged;
++
++float SourceUIScale()
++{
++	static int s_nKey[4];
++	int bw = 0, bh = 0, ww = 0, wh = 0;
++	g_pMaterialSystem->GetBackBufferDimensions( bw, bh );
++#if defined( USE_SDL )
++	SDL_Window *pWindow = g_pLauncherMgr ? ( SDL_Window * )g_pLauncherMgr->GetWindowRef() : NULL;
++	if ( pWindow )
++		SDL_GetWindowSize( pWindow, &ww, &wh );
++#endif
++	if ( bw == s_nKey[0] && bh == s_nKey[1] && ww == s_nKey[2] && wh == s_nKey[3] )
++		return s_flSourceUIScale;
++	s_nKey[0] = bw; s_nKey[1] = bh; s_nKey[2] = ww; s_nKey[3] = wh;
++
++	float flScale = 1.0f;
++	const float flAsked = CommandLine()->ParmValue( "-source-ui-scale", 0.0f );
++	if ( flAsked > 0.0f )
++	{
++		flScale = flAsked;
++	}
++#if defined( USE_SDL )
++	else if ( pWindow && ( SDL_GetWindowFlags( pWindow ) & SDL_WINDOW_ALLOW_HIGHDPI ) && bw > 0 && bh > 0 && ww > 0 && wh > 0 )
++	{
++		flScale = MIN( ( float )bw / ww, ( float )bh / wh );
++		if ( fabsf( flScale - floorf( flScale + 0.5f ) ) < 0.05f )
++			flScale = floorf( flScale + 0.5f ); // whole pixels when it is close
++		if ( flScale < 1.05f )
++			flScale = 1.0f;
++	}
++#endif
++	// at least 600 units tall, and no smaller than the pixels
++	if ( bh > 0 )
++		flScale = MIN( flScale, MAX( 1.0f, bh / 600.0f ) );
++	flScale = clamp( flScale, 1.0f, 4.0f );
++	if ( flScale != s_flSourceUIScale )
++	{
++		s_flSourceUIScale = flScale;
++		s_bSourceUIScaleChanged = true;
++		// to the console, and to stderr, which the launch script writes to game.log
++		char szLine[256];
++		Q_snprintf( szLine, sizeof( szLine ), "Source UI: the game draws %dx%d pixels in a %dx%d window; menus and text use %.3f pixels a unit (%dx%d units)\n",
++			bw, bh, ww, wh, flScale, ( int )( bw / flScale + 0.5f ), ( int )( bh / flScale + 0.5f ) );
++		Msg( "%s", szLine );
++		fputs( szLine, stderr );
++	}
++	return s_flSourceUIScale;
++}
++
++// for the engine (engine/sys_getmodes.cpp, GetModeUIWidth), found with dlsym
++extern "C" __attribute__(( visibility( "default" ) )) float SourceVGuiUIScale()
++{
++	return SourceUIScale();
++}
++
++bool SourceUIScaleChanged()
++{
++	SourceUIScale();
++	const bool bChanged = s_bSourceUIScaleChanged;
++	s_bSourceUIScaleChanged = false;
++	return bChanged;
++}
++
+ void CursorSetPos( void *hwnd, int x, int y )
+ {
++	// high-DPI, UI units to pixels
++	const float flScale = SourceUIScale();
++	x = ( int )( x * flScale + 0.5f );
++	y = ( int )( y * flScale + 0.5f );
+ #if defined( USE_SDL )
+ 	if ( s_bCursorVisible )
+ #endif
+@@ -518,6 +596,14 @@ void CursorGetPos(void *hwnd, int &x, int &y)
+ 		y = ry + height/2;
+ 		//printf( "Mouse(inv) x:%d y:%d %d %d\n", x, y, width, height );
+ 	}
++
++	// high-DPI, pixels to UI units
++	const float flScale = SourceUIScale();
++	if ( flScale != 1.0f )
++	{
++		x = ( int )floorf( x / flScale );
++		y = ( int )floorf( y / flScale );
++	}
+ #else
+ 	POINT pt;
+ 
+diff --git a/vguimatsurface/Cursor.h b/vguimatsurface/Cursor.h
+index 10166df..b08140a 100644
+--- a/vguimatsurface/Cursor.h
++++ b/vguimatsurface/Cursor.h
+@@ -47,6 +47,11 @@ int  GetSoftwareCursorTexture( float *px, float *py );
+ void CursorSetPos(void *hwnd, int x, int y);
+ void CursorGetPos(void *hwnd, int &x, int &y);
+ 
++// high-DPI. Screen pixels per UI unit (Cursor.cpp), and whether it changed since the last call to
++// SourceUIScaleChanged.
++float SourceUIScale();
++bool SourceUIScaleChanged();
++
+ 
+ //-----------------------------------------------------------------------------
+ // Purpose: prevents vgui from changing the cursor
+diff --git a/vguimatsurface/FontTextureCache.cpp b/vguimatsurface/FontTextureCache.cpp
+index 7703be7..b9e7f67 100644
+--- a/vguimatsurface/FontTextureCache.cpp
++++ b/vguimatsurface/FontTextureCache.cpp
+@@ -36,7 +36,9 @@
+ extern CMatSystemSurface g_MatSystemSurface;
+ static int g_FontRenderBoundingBoxes = -1;
+ 
+-#define TEXTURE_PAGE_WIDTH	256
++// high-DPI. Glyphs made at twice the pixels (SourceUIScale) can be wider than 256: the HUD's weapon
++// icons at 3840x2160 crashed on a page 256 wide (2026-12-08).
++#define TEXTURE_PAGE_WIDTH	1024
+ #define TEXTURE_PAGE_HEIGHT	256
+ 
+ // row size
+@@ -414,6 +416,10 @@ int CFontTextureCache::ComputePageType( int charTall ) const
+ //-----------------------------------------------------------------------------
+ bool CFontTextureCache::AllocatePageForChar(int charWide, int charTall, int &pageIndex, int &drawX, int &drawY, int &twide, int &ttall)
+ {
++	// a glyph wider than a page is not drawn, instead of written past the page
++	if ( charWide > TEXTURE_PAGE_WIDTH )
++		return false;
++
+ 	// see if there is room in the last page for this character
+ 	int nPageType = ComputePageType( charTall );
+ 	if ( nPageType < 0 )
+diff --git a/vguimatsurface/Input.cpp b/vguimatsurface/Input.cpp
+index 85836e0..4a7ff36 100644
+--- a/vguimatsurface/Input.cpp
++++ b/vguimatsurface/Input.cpp
+@@ -31,6 +31,8 @@
+ #endif
+ #include "MatSystemSurface.h"
+ 
++#include <math.h>
++
+ // memdbgon must be the last include file in a .cpp file!!!
+ #include "tier0/memdbgon.h"
+ 
+@@ -476,7 +478,11 @@ bool InputHandleInputEvent( const InputEvent_t &event )
+ 			if ( event.m_nData == MOUSE_WHEEL )
+ 				return g_pIInput->InternalMouseWheeled( event.m_nData3 );
+ 			if ( event.m_nData == MOUSE_XY )
+-				return g_pIInput->InternalCursorMoved( event.m_nData2, event.m_nData3 );
++			{
++				// high-DPI, pixels to UI units (Cursor.cpp, SourceUIScale)
++				const float flScale = SourceUIScale();
++				return g_pIInput->InternalCursorMoved( ( int )floorf( event.m_nData2 / flScale ), ( int )floorf( event.m_nData3 / flScale ) );
++			}
+ 		}
+ 		break;
+ 
+@@ -516,7 +522,7 @@ bool InputHandleInputEvent( const InputEvent_t &event )
+ 		return true;
+ 
+ 	case IE_LocateMouseClick:
+-		g_pIInput->InternalCursorMoved( event.m_nData, event.m_nData2 );
++		g_pIInput->InternalCursorMoved( ( int )floorf( event.m_nData / SourceUIScale() ), ( int )floorf( event.m_nData2 / SourceUIScale() ) );
+ 		return true;
+ 
+ 	case IE_InputLanguageChanged:
+diff --git a/vguimatsurface/MatSystemSurface.cpp b/vguimatsurface/MatSystemSurface.cpp
+index 02f1100..54c2ce2 100644
+--- a/vguimatsurface/MatSystemSurface.cpp
++++ b/vguimatsurface/MatSystemSurface.cpp
+@@ -168,8 +168,10 @@ void CMatEmbeddedPanel::OnThink()
+ 	int x, y, width, height;
+ 	CMatRenderContextPtr pRenderContext( g_pMaterialSystem );
+ 	pRenderContext->GetViewport( x, y, width, height );
+-	SetSize( width, height );
+-	SetPos( x, y );
++	// high-DPI, in UI units (Cursor.cpp, SourceUIScale)
++	const float flScale = SourceUIScale();
++	SetSize( ( int )( width / flScale + 0.5f ), ( int )( height / flScale + 0.5f ) );
++	SetPos( ( int )( x / flScale + 0.5f ), ( int )( y / flScale + 0.5f ) );
+ 	Repaint();
+ }
+ 
+@@ -704,8 +706,12 @@ void CMatSystemSurface::StartDrawing( void )
+ 	// automatically translate any drawing we do into that viewport.
+ 	m_pSurfaceExtents[0] = 0;
+ 	m_pSurfaceExtents[1] = 0;
+-	m_pSurfaceExtents[2] = width;
+-	m_pSurfaceExtents[3] = height;
++	// high-DPI. The UI is laid out in UI units, the pixels divided by SourceUIScale (Cursor.cpp),
++	// and drawn scaled up by it. The pixel offset stays half a pixel.
++	const float flScale = SourceUIScale();
++	const float flWide = width / flScale, flTall = height / flScale;
++	m_pSurfaceExtents[2] = ( int )ceilf( flWide );
++	m_pSurfaceExtents[3] = ( int )ceilf( flTall );
+ 
+ 	pRenderContext->MatrixMode( MATERIAL_PROJECTION );
+ 	pRenderContext->PushMatrix();
+@@ -713,7 +719,8 @@ void CMatSystemSurface::StartDrawing( void )
+ 	pRenderContext->Scale( 1, -1, 1 );
+ 	
+ 	//___stop___();
+-	pRenderContext->Ortho( g_flPixelOffsetX, g_flPixelOffsetY, width + g_flPixelOffsetX, height + g_flPixelOffsetY, -1.0f, 1.0f ); 
++	pRenderContext->Ortho( g_flPixelOffsetX / flScale, g_flPixelOffsetY / flScale, flWide + g_flPixelOffsetX / flScale,
++		flTall + g_flPixelOffsetY / flScale, -1.0f, 1.0f );
+ 
+ 	// make sure there is no translation and rotation laying around
+ 	pRenderContext->MatrixMode( MATERIAL_MODEL );
+@@ -762,6 +769,19 @@ void CMatSystemSurface::FinishDrawing( void )
+ //-----------------------------------------------------------------------------
+ void CMatSystemSurface::RunFrame()
+ {
++	// high-DPI. When the UI scale changes without a new video mode (Cursor.cpp, SourceUIScale), lay
++	// the panels out again and remake the fonts at the new pixel size, as a new video mode does.
++	{
++		static int s_nUIWide, s_nUITall;
++		const bool bChanged = SourceUIScaleChanged();
++		int nWide, nTall;
++		GetScreenSize( nWide, nTall );
++		if ( bChanged && s_nUIWide > 0 && ( nWide != s_nUIWide || nTall != s_nUITall ) )
++			OnScreenSizeChanged( s_nUIWide, s_nUITall );
++		s_nUIWide = nWide;
++		s_nUITall = nTall;
++	}
++
+ 	int nPollCount = g_pInputSystem->GetPollCount();
+ 	if ( m_nLastInputPollCount == nPollCount )
+ 		return;
+@@ -1755,6 +1775,7 @@ HFont CMatSystemSurface::CreateFont()
+ //-----------------------------------------------------------------------------
+ bool CMatSystemSurface::SetFontGlyphSet(HFont font, const char *windowsFontName, int tall, int weight, int blur, int scanlines, int flags, int nRangeMin, int nRangeMax)
+ {
++	FontManager().SetRasterScale( SourceUIScale() ); // high-DPI, text made at the pixel size
+ 	return FontManager().SetFontGlyphSet(font, windowsFontName, tall, weight, blur, scanlines, flags, nRangeMin, nRangeMax);
+ }
+ 
+@@ -2264,6 +2285,27 @@ void CMatSystemSurface::DrawUnicodeChar(wchar_t ch, FontDrawType_t drawType /*=
+ 	}
+ }
+ 
++// high-DPI. A glyph's font texture cell (FontTextureCache) in UI units, for fonts made at more
++// than one pixel per UI unit (CFontManager::SetRasterScale). False for every other font.
++static bool SourceGlyphSizeUI( vgui::HFont font, wchar_t ch, bool bUnderlined, float &flWide, float &flTall )
++{
++	const float flScale = FontManager().GetFontRasterScale( font );
++	if ( flScale == 1.0f || FontManager().IsBitmapFont( font ) )
++		return false;
++	font_t *pFont = FontManager().GetFontForChar( font, ch );
++	if ( !pFont )
++		return false;
++	int a, b, c;
++	pFont->GetCharABCWidths( ch, a, b, c );
++	int nWide = b > 1 ? b : 1;
++	if ( bUnderlined )
++		nWide += a + c;
++	const int nTall = pFont->GetHeight();
++	flWide = nWide / flScale;
++	flTall = ( nTall > 1 ? nTall : 1 ) / flScale;
++	return true;
++}
++
+ //-----------------------------------------------------------------------------
+ // Purpose: 
+ //-----------------------------------------------------------------------------
+@@ -2325,6 +2367,14 @@ bool CMatSystemSurface::DrawGetUnicodeCharRenderInfo( wchar_t ch, CharRenderInfo
+ 	InitVertex( info.verts[0], info.x, info.y, texCoords[0], texCoords[1] );
+ 	InitVertex( info.verts[1], info.x + fontWide, info.y + info.fontTall, texCoords[2], texCoords[3] );
+ 
++	// high-DPI. The glyph's texture cell is in pixels; draw it at exactly cell / scale UI
++	// units so each texel lands on one pixel.
++	float flWideUI, flTallUI;
++	if ( SourceGlyphSizeUI( m_hCurrentFont, ch, bUnderlined, flWideUI, flTallUI ) )
++	{
++		info.verts[1].m_Position.Init( info.verts[0].m_Position.x + flWideUI, info.verts[0].m_Position.y + flTallUI );
++	}
++
+ 	info.shouldclip = true;
+ 
+ 	return info.valid;
+@@ -2408,7 +2458,11 @@ void CMatSystemSurface::DrawPrintText(const wchar_t *text, int iTextLen, FontDra
+ 	vgui::Vertex_t *pQuads = (vgui::Vertex_t*)stackalloc((2 * iTextLen) * sizeof(vgui::Vertex_t) );
+ 	bool bUnderlined = FontManager().GetFontUnderlined( m_hCurrentFont );
+ 
+-	int iTotalWidth = 0;
++	// high-DPI. Glyphs made at more pixels per UI unit are placed on the pixel grid
++	// (steps of 1 / scale) and drawn at their texture cell's size, so they stay sharp.
++	const float flRasterScale = FontManager().GetFontRasterScale( m_hCurrentFont );
++
++	float iTotalWidth = 0;
+ 	for (int i=0; i<iTextLen; ++i)
+ 	{
+ 		wchar_t ch = text[i];
+@@ -2484,6 +2538,13 @@ void CMatSystemSurface::DrawPrintText(const wchar_t *text, int iTextLen, FontDra
+ 			ul.m_Position.y = y;
+ 			lr.m_Position.x = ul.m_Position.x +  textureWide;
+ 			lr.m_Position.y = ul.m_Position.y + iTall;
++			float flWideUI, flTallUI;
++			if ( flRasterScale != 1.0f && SourceGlyphSizeUI( m_hCurrentFont, ch, bUnderlined, flWideUI, flTallUI ) )
++			{
++				ul.m_Position.x = x + iTotalWidth + floorf( flabcA * flRasterScale + 0.6f ) / flRasterScale;
++				lr.m_Position.x = ul.m_Position.x + flWideUI;
++				lr.m_Position.y = ul.m_Position.y + flTallUI;
++			}
+ 
+ 			// Gets at the texture coords for this character in its texture page
+ 			/*
+@@ -2504,7 +2565,7 @@ void CMatSystemSurface::DrawPrintText(const wchar_t *text, int iTextLen, FontDra
+ 			lr.m_TexCoord[1] = texCoords[3];
+ 		}
+ 
+-		iTotalWidth += floor(flWide+0.6);
++		iTotalWidth += flRasterScale != 1.0f ? floorf( flWide * flRasterScale + 0.6f ) / flRasterScale : floor(flWide+0.6);
+ 	}
+ 
+ 	// Draw any left-over characters
+@@ -2515,7 +2576,7 @@ void CMatSystemSurface::DrawPrintText(const wchar_t *text, int iTextLen, FontDra
+ 		DrawQuadArray( iCount, pQuads, m_DrawTextColor, IsPC() );
+ 	}
+ 
+-	m_pDrawTextPos[0] += iTotalWidth;
++	m_pDrawTextPos[0] += (int)floorf( iTotalWidth + 0.5f );
+ 
+ 	stackfree(pQuads);
+ }
+@@ -2539,6 +2600,14 @@ void CMatSystemSurface::GetScreenSize(int &iWide, int &iTall)
+ 	//   CMatRenderContextPtr pRenderContext( g_pMaterialSystem );
+ 	IMatRenderContext *pRenderContext = g_pMaterialSystem->GetRenderContext();
+ 	pRenderContext->GetViewport( x, y, iWide, iTall );
++
++	// high-DPI, in UI units (Cursor.cpp, SourceUIScale)
++	const float flScale = SourceUIScale();
++	if ( flScale != 1.0f )
++	{
++		iWide = ( int )( iWide / flScale + 0.5f );
++		iTall = ( int )( iTall / flScale + 0.5f );
++	}
+ }
+ 
+ bool CMatSystemSurface::ForceScreenSizeOverride( bool bState, int wide, int tall )
+@@ -2588,6 +2657,7 @@ void CMatSystemSurface::OnScreenSizeChanged( int nOldWidth, int nOldHeight )
+ {
+ 	int iNewWidth, iNewHeight;
+ 	GetScreenSize( iNewWidth, iNewHeight );
++	SourceUIScaleChanged(); // high-DPI, handled here (RunFrame)
+ 
+ 	Msg( "Changing resolutions from (%d, %d) -> (%d, %d)\n", nOldWidth, nOldHeight, iNewWidth, iNewHeight );
+ 
+@@ -3363,7 +3433,8 @@ void CMatSystemSurface::Begin3DPaint( int iLeft, int iTop, int iRight, int iBott
+ 		// FIXME: Set the viewport to match the clip rectangle?
+ 		// Set the viewport to match the scissor rectangle
+ 		pRenderContext->PushRenderTargetAndViewport( m_FullScreenBuffer, 
+-			0, 0, iRight - iLeft, iBottom - iTop );
++			0, 0, ( int )( ( iRight - iLeft ) * SourceUIScale() + 0.5f ),
++			( int )( ( iBottom - iTop ) * SourceUIScale() + 0.5f ) ); // high-DPI, in pixels
+ 
+ 		// NOTE: Stencil is used to get 3D painting in vgui panels working correctly 
+ 		pRenderContext->SetStencilFailOperation( STENCILOPERATION_KEEP );
+@@ -3380,7 +3451,10 @@ void CMatSystemSurface::Begin3DPaint( int iLeft, int iTop, int iRight, int iBott
+ 		bool clipEnabled;
+ 		GetScissorRect( clipLeft, clipTop, clipRight, clipBottom, clipEnabled );
+ 		pRenderContext->PushRenderTargetAndViewport();
+-		pRenderContext->Viewport( clipLeft + iLeft, clipTop + iTop, iRight - iLeft, iBottom - iTop );
++		// high-DPI, UI units to pixels
++		const float flScale = SourceUIScale();
++		pRenderContext->Viewport( ( int )( ( clipLeft + iLeft ) * flScale + 0.5f ), ( int )( ( clipTop + iTop ) * flScale + 0.5f ),
++			( int )( ( iRight - iLeft ) * flScale + 0.5f ), ( int )( ( iBottom - iTop ) * flScale + 0.5f ) );
+ 	}
+ 
+ 	pRenderContext->CullMode( MATERIAL_CULLMODE_CW );
+@@ -3498,7 +3572,10 @@ void CMatSystemSurface::DrawFullScreenBuffer( int nLeft, int nTop, int nRight, i
+ 	DrawSetTexture( m_nFullScreenBufferMaterialId );
+ 
+ 	float u0, u1, v0, v1;
+-	GetFullScreenTexCoords( 0, 0, nRight - nLeft, nBottom - nTop, &u0, &v0, &u1, &v1 );
++	// high-DPI. Begin3DPaint drew into the buffer in pixels.
++	const float flScale = SourceUIScale();
++	GetFullScreenTexCoords( 0, 0, ( int )( ( nRight - nLeft ) * flScale + 0.5f ), ( int )( ( nBottom - nTop ) * flScale + 0.5f ),
++		&u0, &v0, &u1, &v1 );
+ 	DrawTexturedSubRect( nLeft, nTop, nRight, nBottom, u0, v0, u1, v1 );
+ 
+ 	m_DrawColor[0] = oldColor[0];
+@@ -4505,7 +4582,10 @@ void CMatSystemSurface::PushFullscreenViewport()
+ 	pRenderContext->Scale( 1, -1, 1 );
+ 	
+ 	//___stop___();
+-	pRenderContext->Ortho( g_flPixelOffsetX, g_flPixelOffsetY, vw + g_flPixelOffsetX, vh + g_flPixelOffsetY, -1.0f, 1.0f ); 
++	// high-DPI, in UI units (Cursor.cpp, SourceUIScale)
++	const float flScale = SourceUIScale();
++	pRenderContext->Ortho( g_flPixelOffsetX / flScale, g_flPixelOffsetY / flScale, vw / flScale + g_flPixelOffsetX / flScale,
++		vh / flScale + g_flPixelOffsetY / flScale, -1.0f, 1.0f );
+ 
+ 	DisableClipping( true );
+ }

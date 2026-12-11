@@ -1,0 +1,198 @@
+diff --git a/appframework/glmrendererinfo_osx.mm b/appframework/glmrendererinfo_osx.mm
+index 9135b76..9f643c4 100644
+--- a/appframework/glmrendererinfo_osx.mm
++++ b/appframework/glmrendererinfo_osx.mm
+@@ -1496,6 +1496,58 @@ void	GetDriverInfoString_NV( char *driverNameBuf, int driverNameBufLen )
+ 	return 0;	// equal rank
+ }
+ 
++// the size in pixels of the panel of the display SDL numbers `sdlDisplay` (the game's
++// sdl_displayindex, ScreenDisplayIndex in videoconfig_mac.cfg), for the video options
++// (gameui/OptionsSubVideo.cpp, which finds this with dlsym): the game can be on another display than the
++// main one. SDL lists the main display first, then the rest in the system's order, without mirrors
++// (Cocoa_InitModes); display-size.c counts the same way for the launch script. False when there
++// is no such display or macOS marks none of its modes native.
++extern "C" __attribute__((visibility("default"))) bool SourcePanelPixels( int sdlDisplay, int *width, int *height )
++{
++	CGDirectDisplayID online[16];
++	uint32_t count = 0;
++	if ( sdlDisplay < 0 || CGGetOnlineDisplayList( 16, online, &count ) != kCGErrorSuccess )
++		return false;
++	CGDirectDisplayID display = kCGNullDirectDisplay;
++	int at = 0;
++	for ( int pass = 0; pass < 2 && display == kCGNullDirectDisplay; pass++ )
++	{
++		for ( uint32_t i = 0; i < count && display == kCGNullDirectDisplay; i++ )
++		{
++			if ( ( pass == 0 ) != ( CGDisplayIsMain( online[i] ) != 0 ) || CGDisplayMirrorsDisplay( online[i] ) != kCGNullDirectDisplay )
++				continue;
++			if ( at++ == sdlDisplay )
++				display = online[i];
++		}
++	}
++	if ( display == kCGNullDirectDisplay )
++		return false;
++	const void *keys[] = { kCGDisplayShowDuplicateLowResolutionModes };
++	const void *values[] = { kCFBooleanTrue };
++	CFDictionaryRef options = CFDictionaryCreate( NULL, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
++		&kCFTypeDictionaryValueCallBacks );
++	CFArrayRef all = CGDisplayCopyAllDisplayModes( display, options );
++	if ( options )
++		CFRelease( options );
++	size_t panelWidth = 0, panelHeight = 0;
++	for ( CFIndex i = 0; all && i < CFArrayGetCount( all ); i++ )
++	{
++		CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex( all, i );
++		if ( CGDisplayModeGetIOFlags( mode ) & kDisplayModeNativeFlag )
++		{
++			panelWidth = MAX( panelWidth, CGDisplayModeGetPixelWidth( mode ) );
++			panelHeight = MAX( panelHeight, CGDisplayModeGetPixelHeight( mode ) );
++		}
++	}
++	if ( all )
++		CFRelease( all );
++	if ( !panelWidth || !panelHeight )
++		return false;
++	*width = (int)panelWidth;
++	*height = (int)panelHeight;
++	return true;
++}
++
+ 
+ void	GLMDisplayInfo::PopulateModes( void )
+ {
+@@ -1565,16 +1617,20 @@ void	GetDriverInfoString_NV( char *driverNameBuf, int driverNameBufLen )
+ 		}
+ 	}
+ 	
+-	// with -source-retina the game runs fullscreen at sizes in pixels. The list above is in
+-	// points: on a Retina screen it ends at half the panel's width, and the panel's own size is not in
+-	// it. Add the size in pixels of every mode that fits the panel, the panel's own among them.
+-	if ( CommandLine()->FindParm( "-source-retina" ) )
++	CGDirectDisplayID online[16];
++	uint32_t onlineCount = 0;
++	if ( CGGetOnlineDisplayList( 16, online, &onlineCount ) != kCGErrorSuccess || onlineCount == 0 )
++	{
++		online[0] = m_info.m_cgDisplayID;
++		onlineCount = 1;
++	}
++	for ( uint32_t d = 0; d < onlineCount && CommandLine()->FindParm( "-source-retina" ); d++ )
+ 	{
+ 		const void *keys[] = { kCGDisplayShowDuplicateLowResolutionModes };
+ 		const void *values[] = { kCFBooleanTrue };
+ 		CFDictionaryRef options = CFDictionaryCreate( NULL, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
+ 			&kCFTypeDictionaryValueCallBacks );
+-		CFArrayRef all = CGDisplayCopyAllDisplayModes( m_info.m_cgDisplayID, options );
++		CFArrayRef all = CGDisplayCopyAllDisplayModes( online[d], options );
+ 		if ( options )
+ 			CFRelease( options );
+ 		if ( all )
+@@ -1592,6 +1648,9 @@ void	GetDriverInfoString_NV( char *driverNameBuf, int driverNameBufLen )
+ 					panelRefresh = MAX( panelRefresh, (uint)CGDisplayModeGetRefreshRate( mode ) );
+ 				}
+ 			}
++			// in game.log, to check which displays the list was made from
++			printf( "Source modes: display %u of %u (id %u%s), panel %zu x %zu\n", d + 1, onlineCount, (unsigned)online[d],
++				CGDisplayIsMain( online[d] ) ? ", main" : "", panelWidth, panelHeight );
+ 			for ( CFIndex i = 0; i < CFArrayGetCount( all ); i++ )
+ 			{
+ 				CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex( all, i );
+@@ -1631,6 +1690,8 @@ void	GetDriverInfoString_NV( char *driverNameBuf, int driverNameBufLen )
+ 			CFRelease( all );
+ 		}
+ 	}
++	if ( CommandLine()->FindParm( "-source-retina" ) )
++		printf( "Source modes: %d sizes and refresh rates in the list\n", m_modes->Count() );
+ 
+ 	// now sort the modes
+ 	// primary key is refresh rate
+diff --git a/gameui/OptionsSubVideo.cpp b/gameui/OptionsSubVideo.cpp
+index 0535e19..c5eba72 100644
+--- a/gameui/OptionsSubVideo.cpp
++++ b/gameui/OptionsSubVideo.cpp
+@@ -32,6 +32,9 @@
+ #if defined( USE_SDL )
+ #include "SDL.h"
+ #endif
++#if defined( OSX )
++#include <dlfcn.h> // SourcePanelSize
++#endif
+ 
+ #include "inetchannelinfo.h"
+ 
+@@ -1015,6 +1018,32 @@ static int getSDLDisplayIndexFullscreen()
+ 	return sdl_displayindex_fullscreen.IsValid() ? sdl_displayindex_fullscreen.GetInt() : -1;
+ }
+ 
++#if defined( OSX )
++// with -source-retina fullscreen runs at sizes in pixels. The size in pixels of the panel of the
++// display SDL numbers `display`, from SourcePanelPixels (appframework/glmrendererinfo_osx.mm). False
++// when it can't tell. The game can be on another display than the main one (an Air with a 4K screen attached).
++static bool SourcePanelSize( int display, int &width, int &height )
++{
++	typedef bool (*PanelPixels_t)( int, int *, int * );
++	static PanelPixels_t panelPixels = (PanelPixels_t)dlsym( RTLD_DEFAULT, "SourcePanelPixels" );
++	int w = 0, h = 0;
++	if ( !panelPixels || !panelPixels( display, &w, &h ) || w <= 0 || h <= 0 )
++		return false;
++	// in the console log once for each display and size, to check what the list was cut to
++	static int s_nLogged[3] = { -1, 0, 0 };
++	if ( s_nLogged[0] != display || s_nLogged[1] != w || s_nLogged[2] != h )
++	{
++		s_nLogged[0] = display;
++		s_nLogged[1] = w;
++		s_nLogged[2] = h;
++		Msg( "Source video options: display %d has a panel of %d x %d pixels\n", display, w, h );
++	}
++	width = w;
++	height = h;
++	return true;
++}
++#endif
++
+ #endif // USE_SDL
+ 
+ //-----------------------------------------------------------------------------
+@@ -1214,17 +1243,23 @@ void COptionsSubVideo::PrepareResolutionList()
+ 
+ #if defined( OSX )
+ 	// with -source-retina, fullscreen runs at sizes in pixels, and the mode list has them up
+-	// to the panel's own size (appframework/glmrendererinfo_osx.mm). The desktop's size above is in
+-	// points, half the panel's on a Retina screen; the largest mode in the list is the panel.
++	// to the panel's own size for every display (appframework/glmrendererinfo_osx.mm). The desktop's size
++	// above is in points, half the panel's on a Retina screen: use the panel of the display picked in the
++	// list (the modes larger than it are another display's and are left out below).
+ 	if ( !bWindowed && CommandLine()->FindParm( "-source-retina" ) )
+ 	{
+-		vmode_t *mode = plist;
+-		for ( int i = 0; i < count; i++, mode++ )
++		const int display = bFullScreenWithMultipleDisplays ? m_pWindowed->GetActiveItem() : getSDLDisplayIndex();
++		if ( !SourcePanelSize( display, desktopWidth, desktopHeight ) )
+ 		{
+-			if ( mode->width * mode->height > desktopWidth * desktopHeight )
++			// not known: the largest mode in the list
++			vmode_t *mode = plist;
++			for ( int i = 0; i < count; i++, mode++ )
+ 			{
+-				desktopWidth = mode->width;
+-				desktopHeight = mode->height;
++				if ( mode->width * mode->height > desktopWidth * desktopHeight )
++				{
++					desktopWidth = mode->width;
++					desktopHeight = mode->height;
++				}
+ 			}
+ 		}
+ 	}
+@@ -1483,6 +1518,11 @@ void COptionsSubVideo::SetCurrentResolutionComboItem()
+ 			desktopWidth = rect.w;
+ 			desktopHeight = rect.h;
+ 		}
++#if defined( OSX )
++		// fullscreen with -source-retina is in pixels: "(native)" is the panel's own size
++		if ( !config.Windowed() && CommandLine()->FindParm( "-source-retina" ) )
++			SourcePanelSize( displayIndex, desktopWidth, desktopHeight );
++#endif
+ #endif
+ 
+ 		GetResolutionName( plist, sz, sizeof(sz), desktopWidth, desktopHeight );

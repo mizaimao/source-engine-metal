@@ -1,0 +1,70 @@
+diff --git a/materialsystem/cmaterialsystem.cpp b/materialsystem/cmaterialsystem.cpp
+index e787071..1961b8f 100644
+--- a/materialsystem/cmaterialsystem.cpp
++++ b/materialsystem/cmaterialsystem.cpp
+@@ -5064,6 +5064,20 @@ void CMaterialSystem::UnbindMaterial( IMaterial *pMaterial )
+ 	{
+ 		m_HardwareRenderContext.Bind( g_pErrorMaterial, NULL );
+ 	}
++	// the shader API can still hold a material that is no longer the context's current one
++	// (lightmap allocation moves the current material without binding, and InitializeFrom copies the queued
++	// context's current material on a thread-mode switch without binding it). Deleting it left the shader API
++	// with a freed material, and the next Bind read it: a crash on quit after a match (2026-12-08).
++	else if ( m_HardwareRenderContext.GetShaderAPIMaterial() == pMaterial && g_pErrorMaterial &&
++			  g_pErrorMaterial != pMaterial )
++	{
++		static int s_nReported;
++		if ( s_nReported++ < 5 )
++			Msg( "unbinding %s, still bound in the shader API\n", pMaterial ? pMaterial->GetName() : "?" );
++		IMaterial *pCurrent = m_HardwareRenderContext.GetCurrentMaterial();
++		m_HardwareRenderContext.Bind( g_pErrorMaterial, NULL );
++		m_HardwareRenderContext.SetCurrentMaterialInternal( static_cast<IMaterialInternal *>( pCurrent ) );
++	}
+ }
+ 
+ 
+diff --git a/materialsystem/cmatrendercontext.cpp b/materialsystem/cmatrendercontext.cpp
+index 0e37212..2bd3259 100644
+--- a/materialsystem/cmatrendercontext.cpp
++++ b/materialsystem/cmatrendercontext.cpp
+@@ -1065,6 +1065,7 @@ CMatRenderContext::CMatRenderContext()
+ 	m_pCurrentIndexBuffer = NULL;
+ 	m_pMorphRenderContext = NULL;
+ 	m_NonInteractiveMode = MATERIAL_NON_INTERACTIVE_MODE_NONE;
++	m_pSourceShaderAPIMaterial = NULL;
+ }
+ 
+ InitReturnVal_t CMatRenderContext::Init( CMaterialSystem *pMaterialSystem )
+@@ -2251,6 +2252,7 @@ void CMatRenderContext::Bind( IMaterial *iMaterial, void *proxyData )
+ 		GetCurrentMaterialInternal()->CallBindProxy( proxyData );
+ 	}
+ 	g_pShaderAPI->Bind( GetCurrentMaterialInternal() );
++	m_pSourceShaderAPIMaterial = GetCurrentMaterialInternal();
+ }
+ 
+ void CMatRenderContext::CopyRenderTargetToTextureEx( ITexture *pTexture, int nRenderTargetID, Rect_t *pSrcRect, Rect_t *pDstRect )
+diff --git a/materialsystem/cmatrendercontext.h b/materialsystem/cmatrendercontext.h
+index 74d0c1a..9ccf43d 100644
+--- a/materialsystem/cmatrendercontext.h
++++ b/materialsystem/cmatrendercontext.h
+@@ -268,6 +268,10 @@ class CMatRenderContext : public CMatRenderContextBase
+ public:
+ 	CMatRenderContext();
+ 
++	// the material Bind last handed to the shader API. The lightmap code and InitializeFrom
++	// move the current material without binding, so the two can differ; see CMaterialSystem::UnbindMaterial.
++	IMaterialInternal *						GetShaderAPIMaterial() const { return m_pSourceShaderAPIMaterial; }
++
+ 	InitReturnVal_t							Init( CMaterialSystem *pMaterialSystem );
+ 	void									Shutdown();
+ 
+@@ -590,7 +594,8 @@ public:
+ 
+ 	//---------------------------------------------------------
+ protected:
+-	
++	IMaterialInternal *m_pSourceShaderAPIMaterial;
++
+ 	IMaterialInternal *GetMaterialInternal( MaterialHandle_t ) const;
+ 	IMaterialInternal *GetDrawFlatMaterial();
+ 	IMaterialInternal *GetRenderTargetBlitMaterial();
