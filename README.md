@@ -135,6 +135,8 @@ All against 9f9a2053.
 - `0026`, `0027` Metal only: the automatic exposure meter.
 - `0028` Metal only: the scene bloom path.
 - `0029` native SDL3.
+- `0030` enables macOS text composition only while an editable field has keyboard focus.
+  This keeps movement keys and Escape available during play with an input method active.
 
 ## Licence
 

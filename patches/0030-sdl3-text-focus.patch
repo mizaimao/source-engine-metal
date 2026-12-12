@@ -1,0 +1,149 @@
+--- a/appframework/sdlmgr.cpp
++++ b/appframework/sdlmgr.cpp
+@@ -933,7 +933,7 @@
+ 
+ 	if (m_Window == NULL)
+ 		Error( "Failed to create SDL window: %s", SDL_GetError() );
+-#ifdef SOURCE_SDL3
++#if defined(SOURCE_SDL3) && !defined(OSX)
+ 	SDL_StartTextInput(m_Window);
+ #endif
+ 	SetAssertDialogParent( m_Window );
+--- a/public/vgui/IClientPanel.h
++++ b/public/vgui/IClientPanel.h
+@@ -29,6 +29,9 @@
+ enum EInterfaceID
+ {
+ 	ICLIENTPANEL_STANDARD_INTERFACE = 0,
++#if defined(OSX) && defined(SOURCE_SDL3)
++	ICLIENTPANEL_EDITABLE_TEXT,
++#endif
+ };
+ 
+ //-----------------------------------------------------------------------------
+--- a/public/vgui_controls/TextEntry.h
++++ b/public/vgui_controls/TextEntry.h
+@@ -89,6 +89,9 @@
+ public:
+ 	TextEntry(Panel *parent, const char *panelName);
+ 	virtual ~TextEntry();
++#if defined(OSX) && defined(SOURCE_SDL3)
++	virtual void *QueryInterface(EInterfaceID id);
++#endif
+ 
+ 	virtual void SetText(const wchar_t *wszText);
+ 	virtual void SetText(const char *text);
+--- a/vgui2/src/InputWin32.cpp
++++ b/vgui2/src/InputWin32.cpp
+@@ -12,6 +12,9 @@
+ #endif
+ 
+ #include <string.h>
++#if defined(OSX) && defined(SOURCE_SDL3)
++#include <SDL3/SDL.h>
++#endif
+ 
+ #include "vgui_internal.h"
+ #include "VPanel.h"
+@@ -306,6 +309,12 @@
+ #ifdef DO_IME
+ 	void			*_imeWnd;
+ 	CANDIDATELIST	*_imeCandidates;
++#endif
++
++#if defined(OSX) && defined(SOURCE_SDL3)
++	void UpdateTextInput(VPanel *focus);
++	SDL_WindowID m_textWindow = 0;
++	VPanel *m_textPanel = NULL;
+ #endif
+ 
+ 	int		m_nDebugMessages;
+@@ -553,6 +562,36 @@
+ //-----------------------------------------------------------------------------
+ // Purpose: 
+ //-----------------------------------------------------------------------------
++#if defined(OSX) && defined(SOURCE_SDL3)
++void CInputSystem::UpdateTextInput(VPanel *focus)
++{
++	// VGUI resolves keyboard focus for chat, console and menu text fields.
++	// Window creation and mouse capture alone do not identify a text editor.
++	SDL_Window *window = focus ? SDL_GetKeyboardFocus() : NULL;
++	bool editing = window && focus->Client()->QueryInterface(ICLIENTPANEL_EDITABLE_TEXT);
++	SDL_WindowID next = editing ? SDL_GetWindowID(window) : 0;
++	if (next == m_textWindow && (!next || focus == m_textPanel))
++		return;
++
++	if (m_textWindow)
++	{
++		SDL_Window *previous = SDL_GetWindowFromID(m_textWindow);
++		if (previous)
++			SDL_StopTextInput(previous);
++		m_textWindow = 0;
++		m_textPanel = NULL;
++	}
++
++	if (editing && SDL_StartTextInput(window))
++	{
++		m_textWindow = next;
++		m_textPanel = focus;
++	}
++	if (m_nDebugMessages > 0)
++		Msg("SDL text input: %s (window %u)\n", m_textPanel ? m_textPanel->GetName() : "off", m_textWindow);
++}
++#endif
++
+ void CInputSystem::RunFrame()
+ {
+ 	if ( m_nDebugMessages == -1 )
+@@ -683,6 +722,10 @@
+ 			pContext->_keyFocus->MoveToFront();
+ 		}
+ 	}
++
++#if defined(OSX) && defined(SOURCE_SDL3)
++	UpdateTextInput(pContext->_keyFocus);
++#endif
+ 
+ 	// Pump any key repeats
+ 	KeyCode repeatCode = pContext->m_keyRepeater.KeyRepeated();
+@@ -835,6 +878,10 @@
+ //-----------------------------------------------------------------------------
+ void CInputSystem::PanelDeleted(VPANEL focus)
+ {
++#if defined(OSX) && defined(SOURCE_SDL3)
++	if (m_textPanel && (VPANEL)m_textPanel == focus)
++		UpdateTextInput(NULL);
++#endif
+ 	HInputContext i;
+ 	for (i = m_Contexts.Head(); i != m_Contexts.InvalidIndex(); i = m_Contexts.Next(i) )
+ 	{
+--- a/vgui2/vgui_controls/TextEntry.cpp
++++ b/vgui2/vgui_controls/TextEntry.cpp
+@@ -119,6 +119,16 @@
+ }
+ 
+ 
++#if defined(OSX) && defined(SOURCE_SDL3)
++void *TextEntry::QueryInterface(EInterfaceID id)
++{
++	if (id == ICLIENTPANEL_EDITABLE_TEXT)
++		return IsEditable() && IsEnabled() && IsKeyBoardInputEnabled() ? this : NULL;
++
++	return BaseClass::QueryInterface(id);
++}
++#endif
++
+ TextEntry::~TextEntry()
+ {
+ 	delete m_pEditMenu;
+@@ -1486,8 +1496,10 @@
+ 			return;
+ 		}
+ 
++#if !defined(OSX) || !defined(SOURCE_SDL3)
+ 		if( IsEnabled() )
+ 			g_pInputSystem->StartTextInput();
++#endif
+ 
+ 		// move the cursor to where the mouse was pressed
+ 		int x, y;
