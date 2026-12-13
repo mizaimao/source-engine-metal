@@ -6,7 +6,7 @@ I share this work as is and may occasionally push updates for my own use. Issues
 
 ## Renderer experiments
 
-[Measurements and trial logs](measurements/README.md) cover scene rendering, HUD
+[Renderer study results](measurements/README.md) cover scene rendering, HUD
 memory traffic, shader input reuse and display timing. In the latest M1 Max test,
 experimental build E91 saved 0.320 W against E31c and added 0.072 ms from frame
 start to screen. The experiments include changes outside this source tree.

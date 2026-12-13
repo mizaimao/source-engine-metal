@@ -16,10 +16,6 @@ trials are research builds.** Their changes are not included in this repository.
 | CPU work and timing | E91 reused draw state and shader lookups, shortened some constant uploads, limited how long it waited for a display buffer and changed the frame deadline. It was the most consistent low-latency improvement. |
 | Image accuracy | E25 used the GPU's measured sRGB rounding. Pixels differing from OpenGL fell from 0.518% to 0.103%, but GPU power rose by 0.48 W. The 57 pixels differing by more than eight channel levels remained. |
 
-[Early trials](history.md) cover scene rendering through E27.
-[The next 100 variants](trials.md) list each change, how often it saved power,
-its effect on delay and delivery, and its image differences.
-
 ## Latest results, December 13
 
 **E91 saved 0.320 W in the latest comparison, about 1.4% of whole-system power.**
@@ -71,15 +67,3 @@ Power covers 30 seconds. Delivery and latency use five steady ten-second interva
 Presentation timestamps come from Metal. They measure neither physical screen
 response nor the player's input delay. Whole-system energy per presentation
 is approximate because the time windows differ.
-
-| Measurements | Contents |
-|---|---|
-| [Trial comparisons](comparisons.csv) | Mean changes against each study's controls. Positive watts or delay cost more. Positive delivery means more frames shown. |
-| [Timed launches](runs.csv) | Power, latency, delivered frames, process and kernel CPU, GPU time and draw counters for 613 launches. |
-| [Control assignments](pairs.csv) | The controls used to reproduce the comparisons. Shared controls make the results correlated. |
-| [Capture launches](captures.csv) and [pixel counts](images.csv) | Separate image runs, including controls and repeats. No screenshots or player profiles. |
-| [Earlier runs](earlier-runs.csv) | 170 measurements including the two 4K OpenGL comparisons, the HUD, isolated panel tests and shader changes. |
-| [Methods and column definitions](methods.md) | Hardware and study labels, sampling, exclusions, early stopping and how the deltas were calculated. |
-
-These files contain measurement data and experiment descriptions. The test
-binaries, game files, replay, raw console logs and process lists are excluded.
