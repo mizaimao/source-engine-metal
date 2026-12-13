@@ -5,16 +5,19 @@ frame-start-to-screen time and image accuracy. The [project README](../README.md
 compares OpenGL with the public Metal implementation. **E31c, E91 and the later
 trials are research builds.** Their changes are not included in this repository.
 
-## What we tried
+## Choose a direction
 
-| Direction | What happened |
-|---|---|
-| Scene rendering and bloom | Reusing the finished scene, counting exposure in tiles and drawing the final image directly reduced GPU time. The early combined build E5 used 2.85 ms per target frame at 4K, down from 3.33–3.35 ms for the initial Metal control. |
-| SDL and shader changes | The E17 rebuild cost about 0.8 W of GPU power with either SDL version. Restoring the earlier color conversion removed the regression in E18. |
-| HUD and results panels | E22 avoided unnecessary depth and stencil transfers. E31c preserved the color conversion on the results panel while removing redundant work. On the internal display, 25.04 W fell to 24.13 W while that panel was visible. This measures a particular scene. |
-| Display synchronization | E42 lowered kernel CPU use from 85% to 11% of one core in a direct comparison. E50 retained a 4.45 W saving against E31c but added 4.94 ms. The tradeoff was too large for low-latency play. |
-| CPU work and timing | E91 reused draw state and shader lookups, shortened some constant uploads, limited how long it waited for a display buffer and changed the frame deadline. It was the most consistent low-latency improvement. |
-| Image accuracy | E25 used the GPU's measured sRGB rounding. Pixels differing from OpenGL fell from 0.518% to 0.103%, but GPU power rose by 0.48 W. The 57 pixels differing by more than eight channel levels remained. |
+| Question | Experiments | What we learned |
+|---|---|---|
+| Which early changes helped? | [Scene rendering and exposure](history.md#scene-rendering-and-exposure) | Reusing the scene, counting exposure in tiles and drawing directly reduced GPU time from 3.33–3.35 to 2.85 ms per target frame at 4K. |
+| Did SDL3 affect power? | [CPU and SDL](history.md#cpu-and-sdl) | Both SDL builds regressed with the older color conversion. Restoring the shader removed the regression. |
+| Which graphics changes preserved color? | [HUD and color](history.md#hud-and-color) | E22 avoided depth and stencil transfers. E25 improved agreement with OpenGL, but cost another 0.48 GPU watts. |
+| What happened in particular scenes? | [Camera cuts, input and menus](history.md#camera-cuts-input-and-menus) | E31c saved about 0.91 W while the round-end panel was on screen. |
+| Can the renderer do less work per draw? | [State reuse](trials.md#state-reuse) | Individual changes were small. E40 also changed the picture. |
+| Can display synchronization cut kernel CPU use? | [Frame scheduling](trials.md#frame-scheduling) | Yes, at a latency cost. In a separate four-block check E50 saved 4.45 W but added 4.94 ms against E31c. |
+| Does less memory traffic save energy? | [Memory and exposure](trials.md#memory-and-exposure) | Check frames shown as well as watts. E61 saved power but presented fewer frames. |
+| Which combination held up? | [CPU work and deadlines](trials.md#cpu-work-and-deadlines) | E91 saved power across repeated comparisons with little change in delay. |
+| What still needs testing? | [Follow-ups to E91](trials.md#follow-ups-to-e91) | E117 reused shader inputs on 64.7% of draws. The power difference needs an independent repeat. |
 
 ## Latest results, December 13
 
