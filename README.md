@@ -4,6 +4,14 @@ This is an experimental personal project to test whether a native Metal backend 
 
 I share this work as is and may occasionally push updates for my own use. Issues and pull requests are closed. I grant no additional licence or rights beyond the applicable upstream terms. This project is for noncommercial use. The existing terms for third-party files are listed under **Licence**.
 
+## Renderer experiments
+
+[Measurements and trial logs](measurements/README.md) cover scene rendering, HUD
+memory traffic, shader input reuse and display timing. In the latest M1 Max test,
+experimental build E91 saved 0.320 W against E31c and added 0.072 ms from frame
+start to screen. The experiments include changes outside this source tree.
+The OpenGL comparison below describes the public renderer.
+
 ## Metal against OpenGL
 
 Both comparisons used playback of a recorded nine-bot Dust II match at 3840 x 2160, a 120 fps cap,
