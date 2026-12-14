@@ -6,75 +6,51 @@ I share this work as is and may occasionally push updates for my own use. Issues
 
 [Renderer experiments and results](measurements/README.md) · [Early tests](measurements/history.md) · [100 follow-up trials](measurements/trials.md)
 
-## Current version, E91
+## OpenGL vs. Metal E91
 
-E91 combines engine frame scheduling with a Metal draw path that uses less CPU power. The renderer
-reuses unchanged bindings, copies fewer constants for rigid geometry and draws
-the round-end panel with less depth and stencil traffic. The engine patches also
-fix SDL3 menu shortcuts, HUD text scaling and crouch animation.
+The M5 MacBook Air presented **119.44 fps at 4K** with Metal E91. The GPU
+averaged **1.46 W**, about one sixth of the earlier OpenGL reading.
 
-| Replay at a 120 fps cap | E31c whole Mac | E91 whole Mac | E31c game CPU | E91 game CPU | Frame start to presentation, E31c / E91 |
-|---|---:|---:|---:|---:|---:|
-| M5 Air, Dust II, 4K | 10.21 W | 10.63 W | 0.240 W | 0.205 W | 8.28 / 8.35 ms |
-| M1 Max, Dust II, 3024 x 1898 | 23.34 W | 22.84 W | 0.410 W | 0.351 W | 10.20 / 10.26 ms |
-| M1 Max, Office, 3024 x 1898 | 23.69 W | 22.39 W | 0.477 W | 0.394 W | 9.73 / 10.10 ms |
+| M5 MacBook Air, Dust II | OpenGL | Metal E91 |
+|:---|---:|---:|
+| GPU power | 8.70 W | **1.46 W** |
+| GPU time per target frame | 6.29 ms | **4.69 ms** |
+| Whole Mac power | 30.2 W | **10.6 W** |
 
-Four paired runs per row used the same game code and changed only the renderer.
-Game CPU power fell in all 12 pairs. Whole-Mac power fell in all eight M1 Max
-pairs. On the Air one high reading moved the mean, and the whole-system result
-was inconclusive. On Office the M1 Max presented 101.4 frames/s with E91 and
-105.1 with E31c. [Full results, image checks and limitations](measurements/README.md)
+Both sessions used the same Dust II replay at 3840 × 2160 on a 120 Hz external
+display, with a 120 fps cap and vsync off. GPU time per target frame is the
+game's GPU time per second divided by 120.
 
-## Earlier OpenGL comparison with Metal E22
+**These were separate tests.** OpenGL ran three times in the E22 session and
+E91 ran four times two days later. Each power sample lasted 30 seconds. The
+Air was charging and other apps were active during the E91 test, so the
+whole-Mac difference cannot be attributed to the renderer alone.
 
-These are historical measurements. There is no matched OpenGL versus E91 run.
+## How the renderer evolved
 
-Both comparisons used playback of a recorded nine-bot Dust II match at 3840 x 2160, a 120 fps cap,
-vsync off and 30-second samples. Each Mac alternated renderers in its own session.
+| Version | What changed | Measured result |
+|:---|:---|:---|
+| OpenGL | ToGL translated Direct3D 9 calls to OpenGL. | At 4K, the M5 Air GPU averaged 8.70 W and 6.29 ms per target frame. |
+| [Metal E22](measurements/history.md#hud-and-color) | Metal kept HUD draws color-only until they needed depth or stencil. | In the same test, GPU power fell **84%** to 1.38 W and GPU time fell **27%** to 4.62 ms. |
+| [Metal E31](measurements/history.md#camera-cuts-input-and-menus) | E31c drew the round-end panel with fewer operations and the same colors. | With the panel visible, the M1 Max drew **0.91 W less** (25.04 W to 24.13 W). |
+| [Metal E91](measurements/README.md#what-changed-in-e91) | The engine set frame deadlines. Metal reused bindings and copied fewer shader constants. | The M5 Air averaged **8.35 ms** from frame start to presentation at 4K. Game CPU power was 0.205 W. |
 
-MacBook Air (M5) on a 120 Hz external display, three runs each.
+The M1 Max panel test used the built-in display. A separate 4K test on an
+external 60 Hz display paired OpenGL with E22. Whole-Mac power fell from
+26.30 W to 22.39 W, while kernel CPU use rose from 15.1% to 87.6% of one core.
 
-| | OpenGL | Metal E22 | Saved |
-|---|---|---|---|
-| Whole Mac power | 30.2 W | 14.3 W | 15.9 W (53%) |
-| GPU power | 8.70 W | 1.38 W | 7.3 W (84%) |
-| GPU time per frame | 6.29 ms | 4.62 ms | 27% |
+[OpenGL and E22 measurements](https://github.com/mizaimao/source-engine-metal/blob/a5db3b846cff88453f1177eecc9e7a6ba9952c3e/README.md#earlier-opengl-comparison-with-metal-e22) · [Dust II and Office results](measurements/README.md#dust-ii-and-office-december-13) · [Image checks](measurements/README.md#image-checks)
 
-M1 Max with the lid open, on its external 3840 x 2160, 60 Hz display. Four alternating
-pairs used OpenGL and Metal from the same engine build. Whole-Mac power excludes the display.
-Each percentage for a process is a share of one CPU core.
+## Image accuracy and frame pacing
 
-| M1 Max | OpenGL | Metal E22 |
-|---|---:|---:|
-| Whole Mac power | 26.30 W | 22.39 W |
-| GPU power | 3.17 W | 2.27 W |
-| DRAM power | 3.83 W | 2.38 W |
-| Chip CPU power | 0.64 W | 1.52 W |
-| Game GPU time per target frame | 4.60 ms | 2.28 ms |
-| Game CPU | 70.0% | 55.1% |
-| Kernel CPU | 15.1% | 87.6% |
-| WindowServer CPU | 23.7% | 21.4% |
-
-Metal saved 3.91 W across the Mac (14.9%) and 0.90 W of GPU power (28.4%). Both fell in all four
-pairs. Chip CPU power rose in every pair.
-
-Game GPU time divides process GPU time by the sampling duration and the 120 fps target.
-The 60 Hz display can show at most 60 distinct frames per second.
-
-### Image accuracy, CPU and frame pacing
-
-- In the earlier six-frame 4K comparison, 99.48% of Metal pixels
+- In an earlier six-frame 4K comparison, 99.48% of Metal pixels
   matched OpenGL exactly. 607 pixels differ by more than one level of 255 and 57 by more than
   eight, the largest by 137. Two OpenGL runs of the same frames match each other exactly.
-- On the M1 Max internal 120 Hz display, four earlier Metal runs also used 83 to 86% of one
-  core in the kernel. The matched CPU comparison above uses the external display.
 - de_port: the water close to the camera is darker than with OpenGL. Both renderers store the
   same colours in the refraction texture, and the texture asks for sRGB decoding. Metal decodes
   it; Apple's OpenGL, at that draw, does not. Why OpenGL skips it is not found.
 - Frame pacing: on some displays, for a few seconds at a time, finished frames wait in line for
   the display, which adds 2 to 3 ms of latency in that stretch.
-- On the Air, other programs were running during the tests, so its whole-Mac figures are
-  rough. The power comparison covers one demo and two Macs.
 
 ## Scope
 
@@ -83,6 +59,8 @@ OpenGL through ToGL, its layer that turns Direct3D 9 calls into OpenGL calls. Th
 second backend to ToGL that turns the same Direct3D 9 calls into Metal (`togl/metal`), and a
 set of hand-ported Metal shaders for the tested CS:S workloads (`shaders/`). The engine uses
 Metal only when started with `-metal`; otherwise it runs on OpenGL.
+
+E91 also fixes SDL3 menu shortcuts, HUD text scaling and crouch animation.
 
 Tested with Counter-Strike: Source on an M1 Max (macOS 26.7) and an M5 MacBook Air
 (macOS 27.2). Other games on the engine (Half-Life 2, Portal and the rest) are untested and
