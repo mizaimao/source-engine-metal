@@ -2,6 +2,7 @@
 """Compile the recorded Metal shader variants with the offline compiler."""
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,25 @@ def flags(list_path, texts):
     return [line.split() for line in run.stdout.splitlines() if line.strip()]
 
 
+def check_skinning(rows):
+    """Ensure abbreviated copies never omit matrices used by a skinned draw."""
+    source = (LOADER / "mtlbackend.mm").read_text()
+    rules = source.split("static bool usesRigidRegisters(", 1)[1].split("};", 1)[0]
+    masks = {name: int(mask) for name, mask in
+             re.findall(r'\{"([a-z0-9_]+_vs20)", (\d+)\}', rules)}
+    if not masks:
+        raise SystemExit("Cannot find the reviewed vertex register table.")
+    for name, st, dy, features, *defines in rows:
+        mask = masks.get(name.lower())
+        if mask is None:
+            continue  # Unreviewed programs always get the complete register file.
+        flags = [opt for opt in defines if opt.startswith("-DSKINNING=")]
+        expected = f"-DSKINNING={int(bool(int(dy) & mask))}"
+        if (flags or mask) and flags != [expected]:
+            raise SystemExit(f"{name} {st}/{dy}/{features}: expected {expected}, got {flags}. "
+                             "Review usesRigidRegisters before compiling.")
+
+
 def main():
     out = Path(sys.argv[1])
     jobs = int(sys.argv[2]) if len(sys.argv) > 2 else os.cpu_count()
@@ -53,6 +73,7 @@ def main():
     rows = flags(SHADERS / "precompile-list.txt", out / "texts")
     if not rows:
         raise SystemExit("The shader variant list is empty.")
+    check_skinning(rows)
     wanted = {}
     for name, st, dy, feat, *defines in rows:
         wanted.setdefault(name, {})[f"{st}_{dy}_{feat}.metallib"] = defines

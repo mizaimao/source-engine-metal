@@ -43,6 +43,8 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <condition_variable>
+#include <chrono>
 #include <set>
 #include <string>
 #include <thread>
@@ -138,6 +140,7 @@ static void StatsLine(const char *format, ...) {
 
 // When the frames reached the screen, from the drawables' presented handlers (another thread).
 struct ScreenTimes {
+    std::condition_variable returned;
     std::mutex lock;
     double refresh = 1.0 / 60; // seconds per refresh of the window's screen
     // the panel's own pixels per point of the screen's current mode (0: not known yet). In a scaled mode (macOS's
@@ -159,6 +162,7 @@ struct ScreenTimes {
     // is then when it was drawn, not a refresh), and on them the refreshes that got no new frame and the
     // frames that came in a refresh that already had one.
     double linkVblank = 0, linkPeriod = 0;
+    double nextWake = 0;
     unsigned gridSkipped = 0, gridDoubled = 0;
     // Where in the refresh each frame replaced the one before: the tear line's height, 0 at the top of the screen
     // and 1 at the bottom (ignoring the blanking interval). Summed as directions on a circle, so a line that stays
@@ -208,6 +212,8 @@ struct Transient {
 // Chunks of shared memory for per-draw constants and upload staging, returned to the pool when the
 // command buffer that used them completes.
 struct Chunk {
+    void *cpu;
+    size_t capacity;
     id<MTLBuffer> buffer;
     size_t used;
     uint64_t serial;
@@ -235,12 +241,79 @@ struct PipelineKey {
     bool shaderBlend; // and blending there
     bool operator<(const PipelineKey &o) const { return memcmp(this, &o, sizeof(*this)) < 0; }
 };
+
+// Fall back to all 256 registers for unknown programs and skinned draws.
+// The first 64 float4s cover c0..57 and the first model matrix at c58..60.
+// Only variants with SKINNING set can index the rest of the matrix array.
+// The active two-value DYNAMIC declarations preceding SKINNING determine
+// its bit in the combo index (MetalModuleDecode, least significant first).
+static bool usesRigidRegisters(const ProgramKey &vertex) {
+    static const struct {
+        const char *name;
+        unsigned skinningBit;  // zero for a program with no skinning
+    } reviewed[] = {
+        {"blurfilter_vs20", 0},
+        {"cable_vs20", 0},
+        {"depthtodestalpha_vs20", 0},
+        {"depthwrite_vs20", 2},
+        {"downsample_vs20", 0},
+        {"eyeglint_vs20", 0},
+        {"eyes_flashlight_vs20", 2},
+        {"eyes_vs20", 2},
+        {"lightmappedgeneric_decal_vs20", 0},
+        {"lightmappedgeneric_flashlight_vs20", 0},
+        {"lightmappedgeneric_vs20", 0},
+        {"motion_blur_vs20", 0},
+        {"particlesphere_vs20", 0},
+        {"refract_vs20", 2},
+        {"screenspaceeffect_vs20", 0},
+        {"shadow_vs20", 0},
+        {"shadowmodel_vs20", 2},
+        {"shatteredglass_vs20", 0},
+        {"sky_vs20", 0},
+        {"sprite_vs20", 0},
+        {"spritecard_vs20", 0},
+        {"teeth_flashlight_vs20", 4},
+        {"teeth_vs20", 4},
+        {"unlitgeneric_vs20", 4},
+        {"unlittwotexture_vs20", 4},
+        {"vertexlit_and_unlit_generic_bump_vs20", 4},
+        {"vertexlit_and_unlit_generic_vs20", 16},
+        {"water_vs20", 0},
+        {"watercheap_vs20", 0},
+        {"writez_vs20", 0},
+    };
+    for (const auto &rule : reviewed) {
+        if (vertex.name == rule.name)
+            return vertex.dynamicIndex >= 0 && !(vertex.dynamicIndex & rule.skinningBit);
+    }
+    return false;
+}
+
 struct Pipeline {
+    bool shortVertexRegisters = false;
     id<MTLRenderPipelineState> state;
     std::vector<MetalModuleTexture> textures;
 };
 
 struct State {
+    // Borrowed bindings are valid for one encoder. A clear can replace state
+    // on the same encoder, so it invalidates the bindings as well.
+    struct EncoderBindings {
+        SamplerState prior[16];
+        id<MTLSamplerState> exact[16];
+        bool fixedValid;
+        DrawState fixed;
+        id<MTLTexture> textures[16];
+        id<MTLSamplerState> samplers[16];
+        id<MTLBuffer> streams[kVertexStreams];
+        VertexField fields[kVertexFields];
+        bool fieldsValid;
+        id<MTLBuffer> constants;
+        PipelineKey key;
+        const Pipeline *pipeline;
+        id<MTLRenderPipelineState> bound;
+    } bindings = {};
 
     // Only whole level-zero, single-sample D32S8 surfaces enter this state.
     Texture *hudDepth = nullptr;
@@ -285,6 +358,7 @@ struct State {
     // caches
     std::map<std::string, std::pair<bool, MetalModuleSource>> sources;
     std::map<ProgramKey, id<MTLLibrary>> libraries;
+    const decltype(libraries)::value_type *recent[1024] = {};
     std::map<PipelineKey, Pipeline> pipelines;
     std::map<uint64_t, id<MTLDepthStencilState>> depthStates;
     std::map<std::tuple<uint64_t, uint32_t, float>, id<MTLSamplerState>> samplers;
@@ -460,6 +534,7 @@ void endEncoders() {
         [s->render endEncoding];
         [s->render release];
         s->render = nil;
+        s->bindings = {};
         s->targetsChanged = true;
     }
     if (s->blit) {
@@ -563,6 +638,14 @@ void finishDirect(bool preserve) {
 }
 
 void beginDirect(Texture *back) {
+    if (s->directEligible && discardSwap.load() && !s->directDrawable && s->layer &&
+        s->drawablesWaiting.load() >= 2) {
+        // Allow a nearly complete presentation to free a slot before falling
+        // back to the offscreen path. Always recheck the count below.
+        std::unique_lock<std::mutex> hold(s->screen->lock);
+        s->screen->returned.wait_for(hold, std::chrono::microseconds(150),
+                                     [] { return s->drawablesWaiting.load() < 2; });
+    }
     if (!s->directEligible || !discardSwap.load() || s->directDrawable || !s->layer ||
         s->drawablesWaiting.load() >= 2 || s->layer.drawableSize.width != back->desc.width ||
         s->layer.drawableSize.height != back->desc.height)
@@ -608,9 +691,9 @@ void submit(bool wait) {
 Transient transient(size_t size, size_t align = 256) {
     for (auto &c : s->chunks) {
         const size_t at = (c.used + align - 1) & ~(align - 1);
-        if (c.serial == s->serial && at + size <= [c.buffer length]) {
+        if (c.serial == s->serial && at + size <= c.capacity) {
             c.used = at + size;
-            return {c.buffer, at, (char *)[c.buffer contents] + at};
+            return {c.buffer, at, (char *)c.cpu + at};
         }
     }
     Chunk c = {};
@@ -621,11 +704,13 @@ Transient transient(size_t size, size_t align = 256) {
         c.buffer = [s->device newBufferWithLength:std::max(size, kChunkSize) options:MTLResourceStorageModeShared];
         ++s->newChunks;
         s->newChunkBytes += c.buffer.length;
+        c.capacity = c.buffer.length;
+        c.cpu = [c.buffer contents];
     }
     c.serial = s->serial;
     c.used = size;
     s->chunks.push_back(c);
-    return {c.buffer, 0, [c.buffer contents]};
+    return {c.buffer, 0, c.cpu};
 }
 
 MTLPixelFormat linearFormat(Format f) {
@@ -1204,10 +1289,22 @@ id<MTLLibrary> libraryFirst(const ProgramKey &key, const char *name, int staticI
                             unsigned features, const char *&from);
 
 id<MTLLibrary> library(const char *name, int staticIndex, int dynamicIndex, unsigned features) {
+    // The pointer picks a bucket only. Verify the full key against a stable map node,
+    // including cached failures and labels whose storage was reused.
+    const auto address = reinterpret_cast<uintptr_t>(name);
+    const size_t idx = (address >> 4) ^ (address >> 13) ^ (unsigned(staticIndex) * 31u)
+                    ^ (unsigned(dynamicIndex) * 17u) ^ (features * 7u);
+    auto &entry = s->recent[idx & 1023];
+    if (entry && entry->first.staticIndex == staticIndex && entry->first.dynamicIndex == dynamicIndex &&
+        entry->first.features == features && !strcmp(entry->first.name.c_str(), name)) {
+        return entry->second;
+    }
     ProgramKey key{name, staticIndex, dynamicIndex, features};
     auto found = s->libraries.find(key);
-    if (found != s->libraries.end())
+    if (found != s->libraries.end()) {
+        entry = &*found;
         return found->second;
+    }
     const double start = CACurrentMediaTime();
     const char *from = "source";
     id<MTLLibrary> lib = libraryFirst(key, name, staticIndex, dynamicIndex, features, from);
@@ -1319,6 +1416,10 @@ bool shaderCanBlend(const DrawState &st) {
 // The pass for the wanted targets, if it is not the one being recorded.
 bool beginPassInPool();
 bool beginPass() {
+    if (s->render && !s->targetsChanged &&
+        (!s->pendingHudClear || s->wanted.depth.texture != s->pendingHudClear)) {
+        return true;
+    }
     @autoreleasepool {
         Texture *pending = s->pendingHudClear;
         if (!pending || s->wanted.depth.texture != pending)
@@ -1478,6 +1579,33 @@ MTLScissorRect scissorRect(const DrawState &d) {
 }
 
 // Draw state that is not part of a pipeline or a depth-stencil state.
+void encodeDelta(const DrawState &d, const DrawState &p) {
+    id<MTLRenderCommandEncoder> e = s->render;
+    if (memcmp(d.viewport, p.viewport, sizeof(d.viewport)) || memcmp(d.depthRange, p.depthRange, sizeof(d.depthRange)))
+        [e setViewport:MTLViewport{(double)d.viewport[0], (double)d.viewport[1], (double)d.viewport[2],
+                                   (double)d.viewport[3], d.depthRange[0], d.depthRange[1]}];
+    if (d.scissor  !=  p.scissor || (d.scissor && memcmp(d.scissorBox, p.scissorBox, sizeof(d.scissorBox))))
+        [e setScissorRect:scissorRect(d)];
+    if (d.cull != p.cull || (d.cull && (d.cullFace != p.cullFace || d.frontFace != p.frontFace))) {
+        if (d.cull) {
+            [e setCullMode:d.cullFace == GL_FRONT ? MTLCullModeFront : MTLCullModeBack];
+            [e setFrontFacingWinding:d.frontFace == GL_CCW ? MTLWindingClockwise : MTLWindingCounterClockwise];
+        } else
+            [e setCullMode:MTLCullModeNone];
+    }
+    if (d.polygonMode != p.polygonMode)
+        [e setTriangleFillMode:d.polygonMode == GL_LINE ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
+    if (d.biasUnits != p.biasUnits || d.biasFactor != p.biasFactor)
+        [e setDepthBias:d.biasUnits * 16777216.0f slopeScale:d.biasFactor clamp:0];
+    if (d.depthTest != p.depthTest || d.depthWrite != p.depthWrite || d.depthFunction != p.depthFunction ||
+        d.stencil || p.stencil)
+        [e setDepthStencilState:depthState(d)];
+    if (d.stencilRef != p.stencilRef)
+        [e setStencilReferenceValue:d.stencilRef & 0xff];
+    if (memcmp(d.blendColor, p.blendColor, sizeof(d.blendColor)))
+        [e setBlendColorRed:d.blendColor[0] green:d.blendColor[1] blue:d.blendColor[2] alpha:d.blendColor[3]];
+}
+
 void encodeFixed(const DrawState &d) {
     id<MTLRenderCommandEncoder> e = s->render;
     [e setViewport:MTLViewport{(double)d.viewport[0], (double)d.viewport[1], (double)d.viewport[2],
@@ -1510,7 +1638,8 @@ struct alignas(16) Constants {
 static_assert(sizeof(Constants) == 4912, "Metal shader file layout");
 
 MTLTextureType typeOf(Texture *t) {
-    return t->texture.textureType;
+    return t->desc.type == kTextureCube ? MTLTextureTypeCube :
+           t->desc.type == kTexture3D ? MTLTextureType3D : MTLTextureType2D;
 }
 int typeIndex(MTLTextureType t) {
     return t == MTLTextureTypeCube ? 1 : t == MTLTextureType3D ? 2 : 0;
@@ -1972,9 +2101,10 @@ bool drawKeepsUniformHud(const Draw &draw) {
     if (st.depthTest && st.depthFunction != GL_ALWAYS) {
         // These scoreboard shaders output colour only. Fixed clipping and viewport put fragment Z
         // in [0,1], so unbiased LEQUAL against the known clear depth passes, including at Z=1.
-        const bool avatar = draw.material && (!strcasecmp(draw.material,"vgui/avatar_default_64") ||
-                                               !strcasecmp(draw.material,"vgui/avatar_default-t_64"));
-        if (!clear || !avatar || !draw.psName || strcmp(draw.psName,"vertexlit_and_unlit_generic_ps20b") ||
+        const bool hudMaterial = draw.material && (!strcasecmp(draw.material,"vgui/avatar_default_64") ||
+                                               !strcasecmp(draw.material,"vgui/avatar_default-t_64") ||
+                                               !strcasecmp(draw.material,"vgui/../hud/win_panel_bgstar"));
+        if (!clear || !hudMaterial || !draw.psName || strcmp(draw.psName,"vertexlit_and_unlit_generic_ps20b") ||
             st.depthFunction != GL_LEQUAL || st.biasUnits || st.biasFactor || st.clipPlane ||
             !(st.depthRange[0] >= 0 && st.depthRange[0] <= 1 && st.depthRange[1] >= 0 && st.depthRange[1] <= 1))
             return false;
@@ -2132,6 +2262,10 @@ bool DrawIndexed(const Draw &draw) {
             s->wanted.depth = {};
             s->targetsChanged = true;
         }
+        // Keep the panel on the same sRGB view it used with a depth attachment.
+        if (omit && s->render && s->wanted.srgb != s->encoding.srgb && draw.state.depthTest &&
+            draw.material && !strcasecmp(draw.material,"vgui/../hud/win_panel_bgstar"))
+            endEncoders();
         const bool wantSrgb = s->wanted.srgb;
         if (!(st.colorMask & 15) ||
             (convertSrgb.GetBool() && !st.alphaToCoverage && (!st.blend || shaderCanBlend(st))))
@@ -2218,11 +2352,16 @@ bool DrawIndexed(const Draw &draw) {
                 if (!p.state)
                     Warning("Metal shader files %s/%d/%d + %s/%d/%d do not link: %s\n", draw.vsName, draw.vsStatic,
                             draw.vsDynamic, draw.psName, draw.psStatic, draw.psDynamic, error.c_str());
+                p.shortVertexRegisters = usesRigidRegisters(wanted.vs);
                 found = s->pipelines.emplace(k, p).first;
             }
             return found->second;
         };
-        const Pipeline &pipeline = pipelineFor(key);
+        if (!s->bindings.pipeline || memcmp(&key, &s->bindings.key, sizeof(key))) {
+            s->bindings.pipeline = &pipelineFor(key);
+            memcpy(&s->bindings.key, &key, sizeof(key));
+        }
+        const Pipeline &pipeline = *s->bindings.pipeline;
         if (!pipeline.state) {
             ++s->skipped;
             return false;
@@ -2234,10 +2373,22 @@ bool DrawIndexed(const Draw &draw) {
                 s->left[unit][typeIndex(typeOf(t))] = t;
                 t->lastSampler = draw.samplers[unit];
             }
-        int boundFormats[16] = {};
+        auto setImage = [&](unsigned slot, id<MTLTexture> image) {
+            if (image && image == s->bindings.textures[slot])
+                return;
+            [e setFragmentTexture:image atIndex:slot];
+            s->bindings.textures[slot] = image;
+        };
+        auto setSampler = [&](unsigned slot, id<MTLSamplerState> sampleState) {
+            if (sampleState && sampleState == s->bindings.samplers[slot])
+                return;
+            [e setFragmentSamplerState:sampleState atIndex:slot];
+            s->bindings.samplers[slot] = sampleState;
+        };
+        id<MTLTexture> traceView = nil;
         for (const auto &t : pipeline.textures) {
             if (s->compositeInput && t.index == 1) {
-                [e setFragmentTexture:s->compositeInput->texture atIndex:1];
+                setImage(1, s->compositeInput->texture);
                 continue;
             }
             if (t.index >= 16) {
@@ -2257,21 +2408,30 @@ bool DrawIndexed(const Draw &draw) {
                 return false;
             }
             if (!tex) {
-                [e setFragmentTexture:blankTexture(t.type) atIndex:t.index];
+                setImage(t.index, blankTexture(t.type));
                 if (!s->blankSampler)
                     s->blankSampler = [s->device
                         newSamplerStateWithDescriptor:[[[MTLSamplerDescriptor alloc] init] autorelease]];
-                [e setFragmentSamplerState:s->blankSampler atIndex:t.index];
+                setSampler(t.index, s->blankSampler);
                 continue;
             }
             id<MTLTexture> bound = t.depth ? tex->texture : sampledView(tex, sampler->srgb);
-            boundFormats[t.index] = (int)bound.pixelFormat;
-            [e setFragmentTexture:bound atIndex:t.index];
-            [e setFragmentSamplerState:samplerState(*sampler) atIndex:t.index];
+            if (!t.index) traceView = bound;
+            setImage(t.index, bound);
+            const unsigned u = t.index;
+            if (!s->bindings.exact[u] || memcmp(&s->bindings.prior[u], sampler, sizeof(SamplerState))) {
+                s->bindings.exact[u] = samplerState(*sampler);
+                memcpy(&s->bindings.prior[u], sampler, sizeof(SamplerState));
+            }
+            setSampler(u, s->bindings.exact[u]);
         }
         Transient k = transient(sizeof(Constants), 256);
         Constants *c = (Constants *)k.cpu;
-        memcpy(c->vc, draw.vc, sizeof(c->vc));
+        if (pipeline.shortVertexRegisters) {
+            memcpy(c->vc, draw.vc, 64 * sizeof(c->vc[0]));
+        } else {
+            memcpy(c->vc, draw.vc, sizeof(c->vc));
+        }
         memcpy(c->pc, draw.pc, sizeof(c->pc));
         memcpy(c->vi, draw.vi, sizeof(c->vi));
         c->screen[0] = 1.0f / std::max(1, st.viewport[2]);
@@ -2283,17 +2443,38 @@ bool DrawIndexed(const Draw &draw) {
         c->pb = draw.pb;
         c->alphaFunc = st.alphaTest ? st.alphaFunction - GL_NEVER + 1 : 0;
         c->alphaRef = st.alphaRef;
-        [e setRenderPipelineState:pipeline.state];
-        encodeFixed(st);
-        [e setVertexBuffer:k.buffer offset:k.offset atIndex:1];
-        [e setFragmentBuffer:k.buffer offset:k.offset atIndex:0];
+        if (pipeline.state != s->bindings.bound) {
+            [e setRenderPipelineState:pipeline.state];
+            s->bindings.bound = pipeline.state;
+        }
+        if (!s->bindings.fixedValid || memcmp(&s->bindings.fixed, &st, sizeof(st))) {
+            if (s->bindings.fixedValid) encodeDelta(st, s->bindings.fixed);
+            else encodeFixed(st);
+            memcpy(&s->bindings.fixed, &st, sizeof(st));
+            s->bindings.fixedValid = true;
+        }
+        if (k.buffer && k.buffer == s->bindings.constants) {
+            [e setVertexBufferOffset:k.offset atIndex:1];
+            [e setFragmentBufferOffset:k.offset atIndex:0];
+        } else {
+            [e setVertexBuffer:k.buffer offset:k.offset atIndex:1];
+            [e setFragmentBuffer:k.buffer offset:k.offset atIndex:0];
+            s->bindings.constants = k.buffer;
+        }
         for (int i = 0; i < kVertexStreams; ++i) {
             Buffer *b = draw.streams[i] ? draw.streams[i] : s->zeros;
             b->used = s->serial;
-            [e setVertexBuffer:b->buffer offset:0 atIndex:2 + i];
+            if (!b->buffer || s->bindings.streams[i] != b->buffer) {
+                [e setVertexBuffer:b->buffer offset:0 atIndex:2 + i];
+                s->bindings.streams[i] = b->buffer;
+            }
         }
         draw.indices->used = s->serial;
-        [e setVertexBytes:draw.fields length:sizeof(draw.fields) atIndex:6];
+        if (!s->bindings.fieldsValid || memcmp(s->bindings.fields, draw.fields, sizeof(draw.fields))) {
+            [e setVertexBytes:draw.fields length:sizeof(draw.fields) atIndex:6];
+            memcpy(s->bindings.fields, draw.fields, sizeof(draw.fields));
+            s->bindings.fieldsValid = true;
+        }
         const MTLPrimitiveType type = draw.primitive == GL_TRIANGLE_STRIP ? MTLPrimitiveTypeTriangleStrip
                                       : draw.primitive == GL_LINES ? MTLPrimitiveTypeLine : MTLPrimitiveTypeTriangle;
         int px, py;
@@ -2361,7 +2542,7 @@ bool DrawIndexed(const Draw &draw) {
                      st.viewport[0], st.viewport[1], st.viewport[2], st.viewport[3], s->targetWidth, s->targetHeight,
                      (int)s->formats[0], (int)s->encoding.srgb, draw.textures[0] ? (int)draw.textures[0]->linear : -1,
                      draw.textures[0] ? (int)draw.textures[0]->desc.swizzle : -1, (int)draw.samplers[0].srgb,
-                     draw.samplers[0].minFilter, draw.samplers[0].magFilter, draw.samplers[0].mipFilter, features, boundFormats[0]);
+                     draw.samplers[0].minFilter, draw.samplers[0].magFilter, draw.samplers[0].mipFilter, features, traceView ? int(traceView.pixelFormat) : 0);
             if (reportOnce(line))
                 Msg("%s\n", line);
         }
@@ -2370,6 +2551,7 @@ bool DrawIndexed(const Draw &draw) {
 }
 
 void Clear(bool color, const float rgba[4], bool depth, float z, bool stencil, unsigned value, const int *rect) {
+    s->bindings = {};
     @autoreleasepool {
         if (s->postScene)
             restorePostScene();
@@ -3277,6 +3459,7 @@ void Present(Texture *back, void *window, bool vsync) {
                 const double handedOver = CACurrentMediaTime();
                 [drawable addPresentedHandler:^(id<MTLDrawable> shownDrawable) {
                   waiting->fetch_sub(1);
+                  screen->returned.notify_one();
                   const double t = shownDrawable.presentedTime;
                   std::lock_guard<std::mutex> hold(screen->lock);
                   if (t <= 0) {
@@ -3620,6 +3803,20 @@ extern "C" __attribute__((visibility("default"))) double SourceMetalFrameDue(dou
     const double now = CACurrentMediaTime();
     const double period = screen->period > 0 ? screen->period : screen->refresh;
     screen->cap = capFrameTime;
+    // On a matching 120 Hz display, advance the deadline by a whole frame
+    // instead of accumulating the error of each sleep. Reset after stalls.
+    constexpr double interval = 1.0 / 120;
+    if (!screen->vsync && fabs(capFrameTime - interval) < 0.000001 &&
+        fabs(screen->refresh - interval) < 0.0001 && screen->last > 0 && now - screen->last < 0.2) {
+        double due = screen->nextWake;
+        if (due <= 0 || due < now - 2 * capFrameTime || due > now + 1.1 * capFrameTime)
+            due = now;
+        if (due > now)
+            return due;
+        screen->nextWake = std::max(due, now - capFrameTime) + capFrameTime;
+        return 0;
+    }
+    screen->nextWake = 0;
     // only while frames reach the screen, to time them by
     if (!paceFrames.GetBool() || !screen->vsync || screen->vblank <= 0 || now - screen->vblank > 0.5) {
         screen->pacing = false;

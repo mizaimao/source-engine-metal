@@ -1,0 +1,42 @@
+--- a/public/bone_setup.cpp
++++ b/public/bone_setup.cpp
+@@ -2131,6 +2131,21 @@
+ 
+ 
+ 
++// Some CS:S crouch layers have NaN in all four influence times.
++// There is no interval to remap. Use the parent cycle and weight,
++// as for an untimed layer. Compare bits so fast math cannot fold
++// the check away. Valid timing curves keep their existing behavior.
++static bool HasLayerTiming( const mstudioautolayer_t &layer )
++{
++    const unsigned int infinityBits = 0x7f800000u;
++    if ( ( FloatBits( layer.start ) & 0x7fffffffu ) > infinityBits &&
++         ( FloatBits( layer.peak ) & 0x7fffffffu ) > infinityBits &&
++         ( FloatBits( layer.tail ) & 0x7fffffffu ) > infinityBits &&
++         ( FloatBits( layer.end ) & 0x7fffffffu ) > infinityBits )
++        return false;
++    return layer.start != layer.end;
++}
++
+ //-----------------------------------------------------------------------------
+ // Purpose: calculate a pose for a single sequence
+ //			adds autolayers, runs local ik rukes
+@@ -2156,7 +2171,7 @@
+ 		float layerCycle = cycle;
+ 		float layerWeight = flWeight;
+ 
+-		if (pLayer->start != pLayer->end)
++		if ( HasLayerTiming( *pLayer ) )
+ 		{
+ 			float s = 1.0;
+ 			float index;
+@@ -2254,7 +2269,7 @@
+ 		float layerCycle = cycle;
+ 		float layerWeight = flWeight;
+ 
+-		if (pLayer->start != pLayer->end)
++		if ( HasLayerTiming( *pLayer ) )
+ 		{
+ 			float s = 1.0;
+ 

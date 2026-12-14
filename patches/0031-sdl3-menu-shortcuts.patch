@@ -1,0 +1,38 @@
+--- a/vgui2/vgui_controls/Frame.cpp
++++ b/vgui2/vgui_controls/Frame.cpp
+@@ -2170,6 +2170,35 @@
+ 		}
+ 	}
+ 
++#if defined(OSX) && defined(SOURCE_SDL3)
++	// SDL text is off outside editors. Handle menu accelerators as keys,
++	// without asking the system input method to interpret gameplay buttons.
++	if ( !ctrl && !alt && !input()->IsKeyDown( KEY_LWIN ) && !input()->IsKeyDown( KEY_RWIN ) )
++	{
++		wchar_t key = 0;
++		if ( code >= KEY_0 && code <= KEY_9 )
++			key = L'0' + ( code - KEY_0 );
++		else if ( code >= KEY_PAD_0 && code <= KEY_PAD_9 )
++			key = L'0' + ( code - KEY_PAD_0 );
++		else if ( code >= KEY_A && code <= KEY_Z )
++			key = L'a' + ( code - KEY_A );
++
++		if ( key && input()->GetFocus() )
++		{
++			Panel *focus = ipanel()->GetPanel( input()->GetFocus(), GetModuleName() );
++			if ( focus && !static_cast<IClientPanel *>( focus )->QueryInterface( ICLIENTPANEL_EDITABLE_TEXT ) )
++			{
++				Panel *hot = GetFocusNavGroup().FindPanelByHotkey( key );
++				if ( hot )
++				{
++					PostMessage( hot, new KeyValues( "Hotkey" ) );
++					return;
++				}
++			}
++		}
++	}
++#endif
++
+ 	if ( ctrl && shift && alt && code == KEY_B)
+ 	{
+ 		// enable build mode

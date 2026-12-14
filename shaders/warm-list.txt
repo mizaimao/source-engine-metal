@@ -178,3 +178,10 @@ vertexlit_and_unlit_generic_vs20 768 66 0
 vertexlit_and_unlit_generic_vs20 1152 16 0
 lightmappedgeneric_vs20 256 3 2
 lightmappedgeneric_ps20b 192 14 0
+bloomadd_scene_ps20b 0 0 0
+flashlight_ps20b 0 2 1
+flashlight_ps20b 100 2 0
+lightmappedgeneric_flashlight_vs20 18 0 0
+vertexlit_and_unlit_generic_bump_ps20b 7720 10 0
+vertexlit_and_unlit_generic_ps20b 798 3 0
+vertexlit_and_unlit_generic_ps20b 894 3 0

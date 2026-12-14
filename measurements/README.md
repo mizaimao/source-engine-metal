@@ -2,8 +2,8 @@
 
 These tests explored lower power use at a 120 fps cap while checking delivery,
 frame-start-to-screen time and image accuracy. The [project README](../README.md)
-compares OpenGL with the public Metal implementation. **E31c, E91 and the later
-trials are research builds.** Their changes are not included in this repository.
+reports the earlier E22 comparison with OpenGL. This tree now includes E31c
+and E91. The higher-numbered trials remain experiments.
 
 ## Choose a direction
 
@@ -17,14 +17,70 @@ trials are research builds.** Their changes are not included in this repository.
 | Can display synchronization cut kernel CPU use? | [Frame scheduling](trials.md#frame-scheduling) | Yes, at a latency cost. In a separate four-block check E50 saved 4.45 W but added 4.94 ms against E31c. |
 | Does less memory traffic save energy? | [Memory and exposure](trials.md#memory-and-exposure) | Check frames shown as well as watts. E61 saved power but presented fewer frames. |
 | Which combination held up? | [CPU work and deadlines](trials.md#cpu-work-and-deadlines) | E91 saved power across repeated comparisons with little change in delay. |
-| What still needs testing? | [Follow-ups to E91](trials.md#follow-ups-to-e91) | E117 reused shader inputs on 64.7% of draws. The power difference needs an independent repeat. |
+| What still needs testing? | [Follow-ups to E91](trials.md#follow-ups-to-e91) | E117 reused shader inputs on 64.7% of draws. Eight new pairs failed to reproduce the saving. |
 
-## Latest results, December 13
+## What changed in E91
 
-**E91 saved 0.320 W in the latest comparison, about 1.4% of whole-system power.**
+- The frame limiter in engine patch 0014 calls `SourceMetalFrameDue`. With a
+  120 fps cap, a 120 Hz screen and game vsync off, the renderer advances an
+  absolute deadline for each frame. It resets the deadline after a long stall.
+- Before switching to an offscreen copy when two display buffers are outstanding,
+  the direct path waits up to 150 microseconds for one to become available.
+- The Metal encoder remembers pipeline state, textures, samplers, vertex inputs
+  and buffers. It updates changed properties and discards its cache on a clear
+  or encoder change. The shader lookup checks the full key even on a cache hit.
+- Reviewed rigid vertex programs need only the first 64 of 256 constant registers.
+  Skinned draws and unrecognized programs take the full copy. Review the table in
+  `usesRigidRegisters` when editing shader registers or the order of dynamic options.
+- The E31c round-end panel keeps hardware colour blending when the sRGB view
+  changes. The shader lists now include 2,124 variants, 187 startup combinations
+  and 1,000 startup pipelines.
+
+## Dust II and Office, December 13
+
+These trials used the E91 release candidate and the earlier E31c renderer in the
+same client. The public version removes the experiment counters. The timed replays
+exclude live bot AI and server simulation.
+
+| Machine and map | Renderer | Whole Mac W | GPU W | Game CPU W | GPU ms | Delay ms | Presented/s |
+|---|---|---:|---:|---:|---:|---:|---:|
+| M5, Dust II | E31c | 10.208 | 1.475 | 0.240 | 4.657 | 8.278 | 119.61 |
+| M5, Dust II | E91 | 10.633 | 1.463 | 0.205 | 4.690 | 8.351 | 119.44 |
+| M1 Max, Dust II | E31c | 23.340 | 1.688 | 0.410 | 1.952 | 10.200 | 99.57 |
+| M1 Max, Dust II | E91 | 22.835 | 1.693 | 0.351 | 1.923 | 10.263 | 98.54 |
+| M1 Max, Office | E31c | 23.690 | 1.635 | 0.477 | 1.791 | 9.729 | 105.13 |
+| M1 Max, Office | E91 | 22.385 | 1.640 | 0.394 | 1.773 | 10.098 | 101.37 |
+
+Four blocks per machine reversed order in alternating blocks. Both Macs ran
+macOS 27.2.1 at 120 Hz with vsync off, automatic exposure and a 120 fps cap.
+The M5 used a 3840 x 2160 game image on an external display. The M1 Max used
+3024 x 1898 on its internal display. Each power sample lasted 30 seconds.
+Game CPU power covers the game process alone. GPU ms divides its GPU time per
+second by 120. Delay runs from frame start to Metal's presentation timestamp.
+The M1 Max rows use the same four ten-second reports after startup on each map.
+The M5 rows use all full reports after startup.
+
+On the M5, game CPU power fell 14.5% and instructions per second fell 14.4%.
+The laptop was charging and other processes were active. One 12.77 W E91 run
+raised the mean. Median whole-machine power was 10.08 W for E31c and 10.00 W
+for E91. The result does not establish a whole-machine saving on the M5.
+
+On the M1 Max, whole-system power fell in all four pairs on each map. Removing
+pairs with elevated background activity left three per map, with reductions of
+0.62 W on Dust II and 1.41 W on Office. Office presented 3.76 fewer frames per
+second on average with E91. A 120 fps engine cap does not guarantee 120 distinct
+presentations.
+
+Dust II used direct presentation during bloom. Office used a separate fullscreen
+transfer. Disabling direct presentation on Dust II cost 0.68 W on the M1 Max in
+four pairs. The switch also changes drawable access and HUD optimizations. Its
+cost cannot be assigned to the transfer alone or extrapolated to other maps.
+
+## Earlier 30-comparison Dust II study
+
+**E91 saved 0.320 W on average, about 1.4% of whole-system power.**
 It used less power in 28 of 30 comparisons on an M1 Max. The earlier four pairs
 averaged 0.401 W less and two additional pairs averaged 0.348 W less.
-There is no equivalent E91 measurement on the M5 Air.
 
 | M1 Max, 120 Hz internal display | Paired E31c | E91 | Mean difference |
 |---|---:|---:|---:|
@@ -45,7 +101,10 @@ None averaged the absolute 119.9 engine fps target, which the controls also rare
 E103 and E110 each beat E91 in only one of two fresh pairs. E117 avoided copying
 identical shader inputs on 64.7% of draws. It saved 0.188 W in the initial comparison
 and won three of four pairs. The median absolute difference between adjacent E31c
-readings was 0.195 W. E117 needs an independent repeat.
+readings was 0.195 W. In eight new pairs, E117 averaged 23.17 W and E91 averaged
+23.03 W. E117 used less power twice and tied once. Frame-start delay averaged
+8.90 versus 8.97 ms, and the twelve image checks matched. E91 remains the
+reference.
 
 ### Image checks
 

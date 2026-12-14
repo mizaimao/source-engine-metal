@@ -1,0 +1,99 @@
+--- a/game/client/cstrike/hud_radar.cpp
++++ b/game/client/cstrike/hud_radar.cpp
+@@ -488,7 +488,7 @@
+ 	BaseClass::ApplySchemeSettings( pScheme );
+ 
+ 	m_fgColor = Color( 64, 255, 64, 255 );
+-	SetFont( pScheme->GetFont( "ChatFont" ) );
++	SetFont( pScheme->GetFont( "ChatFont", true ) );
+ 	SetBorder( NULL );
+ 	SetBgColor( Color( 0, 0, 0, 0 ) );
+ 	SetFgColor( m_fgColor );
+--- a/game/client/cstrike/cs_hud_chat.cpp
++++ b/game/client/cstrike/cs_hud_chat.cpp
+@@ -51,10 +51,12 @@
+ {
+ 	BaseClass::ApplySchemeSettings(pScheme);
+ 
++#ifndef OSX
+ 	vgui::HFont hFont = pScheme->GetFont( "ChatFont" );
+ 
+ 	m_pPrompt->SetFont( hFont );
+ 	m_pInput->SetFont( hFont );
++#endif
+ 
+ 	m_pInput->SetFgColor( pScheme->GetColor( "Chat.TypingText", pScheme->GetColor( "Panel.FgColor", Color( 255, 255, 255, 255 ) ) ) );
+ }
+--- a/game/client/hud_basechat.cpp
++++ b/game/client/hud_basechat.cpp
+@@ -390,16 +390,30 @@
+ 	m_pInput->SetMaximumCharCount( 127 );
+ }
+ 
++#ifdef OSX
++// Use the same proportional font as the location label. The separate chat
++// theme can have tiny glyphs even when its container is screen-sized.
++static vgui::HFont HudChatFont()
++{
++	vgui::HScheme hud = g_pClientMode->GetViewport()->GetScheme();
++	return vgui::scheme()->GetIScheme( hud )->GetFont( "ChatFont", true );
++}
++#endif
++
+ void CBaseHudChatInputLine::ApplySchemeSettings(vgui::IScheme *pScheme)
+ {
+ 	BaseClass::ApplySchemeSettings(pScheme);
+ 	vgui::HFont hFont;
+ 
+ 	// FIXME:  Outline
++#ifdef OSX
++	hFont = HudChatFont();
++#else
+ 	if( IsAndroid() )
+ 		hFont = pScheme->GetFont( "ChatFont", true );
+ 	else
+ 		hFont = pScheme->GetFont( "ChatFont" );
++#endif
+ 
+ 	m_pPrompt->SetFont( hFont );
+ 	m_pInput->SetFont( hFont );
+@@ -602,10 +616,14 @@
+ {
+ 	BaseClass::ApplySchemeSettings( pScheme );
+ 
++#ifdef OSX
++	SetFont( HudChatFont() );
++#else
+ 	if( IsAndroid() )
+ 		SetFont( pScheme->GetFont( "ChatFont", true ) );
+ 	else
+ 		SetFont( pScheme->GetFont( "ChatFont" ) );
++#endif
+ 
+ 	SetAlpha( 255 );
+ }
+@@ -740,6 +758,10 @@
+ 	Color cColor = pScheme->GetColor( "DullWhite", GetBgColor() );
+ 	SetBgColor( Color ( cColor.r(), cColor.g(), cColor.b(), CHAT_HISTORY_ALPHA ) );
+ 
++#ifdef OSX
++	m_pFiltersButton->SetFont( HudChatFont() );
++	m_pFiltersButton->SetTextInset( 0, 0 );
++#endif
+ 	GetChatHistory()->SetVerticalScrollbar( false );
+ }
+ 
+@@ -1081,8 +1103,13 @@
+ 
+ 	if ( line )
+ 	{
++#ifdef OSX
++		// The prompt already uses the screen-scaled font. Only add padding.
++		m_iFontHeight = MAX( 20, vgui::surface()->GetFontTall( m_pChatInput->GetPrompt()->GetFont() ) + 6 );
++#else
+ 		vgui::HFont font = line->GetFont();
+ 		m_iFontHeight = vgui::scheme()->GetProportionalScaledValue(vgui::surface()->GetFontTall( font )) + 2;
++#endif
+ 
+ 		// Put input area at bottom
+ 

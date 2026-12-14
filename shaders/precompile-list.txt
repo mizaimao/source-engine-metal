@@ -2121,3 +2121,4 @@ writez_vs20 0 0 2
 writez_vs20 0 1 2
 writez_vs20 0 2 2
 writez_vs20 0 3 2
+bloomadd_scene_ps20b 0 0 0

@@ -6,14 +6,35 @@ I share this work as is and may occasionally push updates for my own use. Issues
 
 [Renderer experiments and results](measurements/README.md) · [Early tests](measurements/history.md) · [100 follow-up trials](measurements/trials.md)
 
-## Metal against OpenGL
+## Current version, E91
+
+E91 combines engine frame scheduling with a Metal draw path that uses less CPU power. The renderer
+reuses unchanged bindings, copies fewer constants for rigid geometry and draws
+the round-end panel with less depth and stencil traffic. The engine patches also
+fix SDL3 menu shortcuts, HUD text scaling and crouch animation.
+
+| Replay at a 120 fps cap | E31c whole Mac | E91 whole Mac | E31c game CPU | E91 game CPU | Frame start to presentation, E31c / E91 |
+|---|---:|---:|---:|---:|---:|
+| M5 Air, Dust II, 4K | 10.21 W | 10.63 W | 0.240 W | 0.205 W | 8.28 / 8.35 ms |
+| M1 Max, Dust II, 3024 x 1898 | 23.34 W | 22.84 W | 0.410 W | 0.351 W | 10.20 / 10.26 ms |
+| M1 Max, Office, 3024 x 1898 | 23.69 W | 22.39 W | 0.477 W | 0.394 W | 9.73 / 10.10 ms |
+
+Four paired runs per row used the same game code and changed only the renderer.
+Game CPU power fell in all 12 pairs. Whole-Mac power fell in all eight M1 Max
+pairs. On the Air one high reading moved the mean, and the whole-system result
+was inconclusive. On Office the M1 Max presented 101.4 frames/s with E91 and
+105.1 with E31c. [Full results, image checks and limitations](measurements/README.md)
+
+## Earlier OpenGL comparison with Metal E22
+
+These are historical measurements. There is no matched OpenGL versus E91 run.
 
 Both comparisons used playback of a recorded nine-bot Dust II match at 3840 x 2160, a 120 fps cap,
 vsync off and 30-second samples. Each Mac alternated renderers in its own session.
 
-MacBook Air (M5) on a 120 Hz external display, three runs each:
+MacBook Air (M5) on a 120 Hz external display, three runs each.
 
-| | OpenGL | Metal | Saved |
+| | OpenGL | Metal E22 | Saved |
 |---|---|---|---|
 | Whole Mac power | 30.2 W | 14.3 W | 15.9 W (53%) |
 | GPU power | 8.70 W | 1.38 W | 7.3 W (84%) |
@@ -23,7 +44,7 @@ M1 Max with the lid open, on its external 3840 x 2160, 60 Hz display. Four alter
 pairs used OpenGL and Metal from the same engine build. Whole-Mac power excludes the display.
 Each percentage for a process is a share of one CPU core.
 
-| M1 Max | OpenGL | Metal |
+| M1 Max | OpenGL | Metal E22 |
 |---|---:|---:|
 | Whole Mac power | 26.30 W | 22.39 W |
 | GPU power | 3.17 W | 2.27 W |
@@ -42,8 +63,8 @@ The 60 Hz display can show at most 60 distinct frames per second.
 
 ### Image accuracy, CPU and frame pacing
 
-- The pictures are close, not identical. In six 4K frames from the demo, 99.48% of pixels
-  match OpenGL's exactly. 607 pixels differ by more than one level of 255 and 57 by more than
+- In the earlier six-frame 4K comparison, 99.48% of Metal pixels
+  matched OpenGL exactly. 607 pixels differ by more than one level of 255 and 57 by more than
   eight, the largest by 137. Two OpenGL runs of the same frames match each other exactly.
 - On the M1 Max internal 120 Hz display, four earlier Metal runs also used 83 to 86% of one
   core in the kernel. The matched CPU comparison above uses the external display.
@@ -139,6 +160,15 @@ All against 9f9a2053.
 - `0029` native SDL3.
 - `0030` enables macOS text composition only while an editable field has keyboard focus.
   This keeps movement keys and Escape available during play with an input method active.
+- `0031` handles letters, digits and keypad shortcuts in menus outside editable fields.
+- `0032` scales chat and the location below the radar with the HUD.
+- `0033` handles animation layers with four missing timing values, seen in crouch poses.
+- `0034` adds a player name field to the standalone client's multiplayer options.
+
+Patch `0014` asks the backend for the next frame deadline. E91 handles the case
+where both the cap and display are 120 Hz with vsync off. The round-end panel
+optimization preserves the original colour conversion when the target changes.
+See [the implementation notes](measurements/README.md#what-changed-in-e91).
 
 ## Licence
 
