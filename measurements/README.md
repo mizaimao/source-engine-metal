@@ -38,6 +38,10 @@ and E91. The higher-numbered trials remain experiments.
   pipeline configurations using the same shaders. All 1,161 linked offline.
   All 36 game replays prepared 1,159 at startup. The last two additions
   came from those replays.
+  A later pass added one program and 15 pipeline configurations. The
+  working lists contain 2,125 compiled variants and 188 startup combinations.
+  All 1,176 pipelines linked offline. The release measurements above predate
+  these additions.
 
 ## Dust II and Office, December 13
 

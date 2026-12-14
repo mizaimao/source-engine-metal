@@ -2122,3 +2122,4 @@ writez_vs20 0 1 2
 writez_vs20 0 2 2
 writez_vs20 0 3 2
 bloomadd_scene_ps20b 0 0 0
+vertexlit_and_unlit_generic_vs20 768 155 2

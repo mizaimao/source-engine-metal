@@ -1159,3 +1159,18 @@ water_vs20 0 0 0 water_ps20b 192 2 0 80 0 0 0 260 260 1 0 0 0 0 0 15 1 0
 water_vs20 0 0 0 water_ps20b 224 2 0 80 0 0 0 260 260 1 0 0 0 0 0 15 1 0
 water_vs20 0 0 0 water_ps20b 64 2 0 80 0 0 0 260 260 1 0 0 0 0 0 15 1 0
 watercheap_vs20 1 0 0 watercheap_ps20b 240 1 0 80 0 0 0 260 260 1 0 1 4 5 0 14 1 1
+vertexlit_and_unlit_generic_bump_vs20 48 1 0 vertexlit_and_unlit_generic_bump_ps20b 2600 10 0 81 0 0 0 260 260 1 0 1 4 1 0 14
+vertexlit_and_unlit_generic_bump_vs20 48 13 0 vertexlit_and_unlit_generic_bump_ps20b 700 6 0 81 0 0 0 260 260 1 0 1 4 5 0 14
+vertexlit_and_unlit_generic_bump_vs20 48 21 0 vertexlit_and_unlit_generic_bump_ps20b 700 7 0 81 0 0 0 260 260 1 0 1 4 5 0 14
+vertexlit_and_unlit_generic_bump_vs20 48 5 0 vertexlit_and_unlit_generic_bump_ps20b 700 5 0 81 0 0 0 260 260 1 0 1 4 5 0 14
+vertexlit_and_unlit_generic_vs20 0 135 0 vertexlit_and_unlit_generic_ps20b 216 0 0 80 0 0 0 260 260 1 0 0 0 0 0 15 1 0
+vertexlit_and_unlit_generic_vs20 0 135 0 vertexlit_and_unlit_generic_ps20b 24 0 0 80 0 0 0 260 260 1 0 1 4 5 0 14 1 1
+vertexlit_and_unlit_generic_vs20 0 135 0 vertexlit_and_unlit_generic_ps20b 24 0 1 80 0 0 0 260 260 1 0 0 0 0 0 14 1 0
+vertexlit_and_unlit_generic_vs20 0 143 2 vertexlit_and_unlit_generic_ps20b 24 0 0 80 0 0 0 260 260 1 0 0 0 0 0 15 1 0
+vertexlit_and_unlit_generic_vs20 192 0 0 vertexlit_and_unlit_generic_ps20b 384 0 0 81 0 0 0 0 0 1 0 1 4 1 0 14
+vertexlit_and_unlit_generic_vs20 2304 1 0 vertexlit_and_unlit_generic_ps20b 792 3 0 81 0 0 0 260 260 1 0 1 4 1 0 14
+vertexlit_and_unlit_generic_vs20 384 11 2 vertexlit_and_unlit_generic_ps20b 84 0 0 80 0 0 0 260 260 1 0 0 0 0 0 15 1 0
+vertexlit_and_unlit_generic_vs20 384 135 0 vertexlit_and_unlit_generic_ps20b 84 0 1 80 0 0 0 260 260 1 0 0 0 0 0 14 1 0
+vertexlit_and_unlit_generic_vs20 384 7 0 vertexlit_and_unlit_generic_ps20b 84 0 0 80 0 0 0 260 260 1 0 0 0 0 0 15 1 0
+vertexlit_and_unlit_generic_vs20 384 71 0 vertexlit_and_unlit_generic_ps20b 84 0 1 80 0 0 0 260 260 1 0 0 0 0 0 14 1 0
+vertexlit_and_unlit_generic_vs20 768 155 2 vertexlit_and_unlit_generic_ps20b 24 0 0 80 0 0 0 260 260 1 0 0 0 0 0 15 1 0

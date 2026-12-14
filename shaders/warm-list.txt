@@ -185,3 +185,4 @@ lightmappedgeneric_flashlight_vs20 18 0 0
 vertexlit_and_unlit_generic_bump_ps20b 7720 10 0
 vertexlit_and_unlit_generic_ps20b 798 3 0
 vertexlit_and_unlit_generic_ps20b 894 3 0
+vertexlit_and_unlit_generic_vs20 768 155 2
