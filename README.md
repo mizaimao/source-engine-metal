@@ -8,8 +8,9 @@ I share this work as is and may occasionally push updates for my own use. Issues
 
 ## OpenGL vs. Metal E91
 
-The M5 MacBook Air presented **119.44 fps at 4K** with Metal E91. The GPU
-averaged **1.46 W**, about one sixth of the earlier OpenGL reading.
+E91 is the current version of this project's Metal renderer. On the M5
+MacBook Air, it presented **119.44 fps at 4K** while the GPU averaged
+**1.46 W**, about one sixth of the earlier OpenGL reading.
 
 | M5 MacBook Air, Dust II | OpenGL | Metal E91 |
 |:---|---:|---:|
@@ -25,6 +26,12 @@ game's GPU time per second divided by 120.
 E91 ran four times two days later. Each power sample lasted 30 seconds. The
 Air was charging and other apps were active during the E91 test, so the
 whole-Mac difference cannot be attributed to the renderer alone.
+
+I also played matches with 12 bots on my M5 MacBook Air (10-core GPU).
+The whole Mac drew **9.5–12 W** on most maps. The most demanding map so far
+was `cs_militia`, where the Air sometimes drew **about 2 W more**. The
+fanless Air felt a little warmer, but I saw no thermal throttling. Heat was
+never an issue on my actively cooled M1 Max.
 
 ## How the renderer evolved
 
