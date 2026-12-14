@@ -2,8 +2,8 @@
 
 These tests explored lower power use at a 120 fps cap while checking delivery,
 frame-start-to-screen time and image accuracy. The [project README](../README.md)
-reports the earlier E22 comparison with OpenGL. This tree now includes E31c
-and E91. The higher-numbered trials remain experiments.
+compares OpenGL and E91 on Dust II. The current renderer includes E31c,
+E91 and the two round-end images from E162.
 
 ## Choose a direction
 
@@ -18,6 +18,49 @@ and E91. The higher-numbered trials remain experiments.
 | Does less memory traffic save energy? | [Memory and exposure](trials.md#memory-and-exposure) | Check frames shown as well as watts. E61 saved power but presented fewer frames. |
 | Which combination held up? | [CPU work and deadlines](trials.md#cpu-work-and-deadlines) | E91 saved power across repeated comparisons with little change in delay. |
 | What still needs testing? | [Follow-ups to E91](trials.md#follow-ups-to-e91) | E117 reused shader inputs on 64.7% of draws. Eight new pairs failed to reproduce the saving. |
+
+## E162 on Inferno
+
+The avatar glow and MVP star used to force a full depth and stencil
+restore on the round-end card. E162 applies the background star's
+existing checks to these two materials. The depth comparison must
+pass against the known clear value, and the stencil test must preserve
+that value. The same material list protects the sRGB view during the
+pass change. Text that needs stencil still triggers a restore.
+
+| M5 MacBook Air, 4K, four pairs | E91 | E162 |
+|---|---:|---:|
+| Whole Mac, 30 seconds | 10.761 W | 10.447 W |
+| Whole Mac, middle ten seconds containing the card | 11.542 W | 10.699 W |
+| GPU power, 30 seconds | 1.668 W | 1.553 W |
+| Frame start to presentation | 8.949 ms | 9.053 ms |
+| Presentations per second | 119.63 | 119.57 |
+| Whole-machine energy per presentation | 89.95 mJ | 87.37 mJ |
+
+We alternated the order in four pairs with the same Inferno demo,
+automatic exposure, a 120 fps cap and vsync off. Both versions used
+the expanded shader lists. The 3840 x 2160 game ran on a 120 Hz
+external display with a 5120 x 2880 desktop backing. The measured
+builds included diagnostic counters omitted from this source release.
+
+The 30-second sample used less power in all four pairs. During the
+middle interval the count of depth and stencil restores fell from
+789–806 to zero. The other two intervals averaged just 0.051 W less
+and split evenly. A full match will have a different share of card time.
+The delay fell in two pairs and rose in two. The timestamp measures
+presentation, excluding input sampling and physical scanout.
+
+On the M1 Max built-in panel at 3024 x 1898, GPU time fell in all
+four pairs from 2.215 to 2.157 ms on average. Whole power fell in
+only two, averaging 24.969 and 24.843 W. Delay averaged 10.139 and
+10.103 ms. The power effect on that machine is unresolved.
+
+In a separate fixed-step replay on the Air, both launches of each
+version matched exactly at all 11 frames. Between versions, 9,694 of
+91,238,400 pixels changed (99.9894% exact). Fourteen changed by two
+levels in at least one 8-bit channel. The rest changed by one. Small
+differences also occurred before the card appeared. No new programs
+or pipelines compiled during those runs.
 
 ## What changed in E91
 
@@ -40,8 +83,8 @@ and E91. The higher-numbered trials remain experiments.
   came from those replays.
   A later pass added one program and 15 pipeline configurations. The
   working lists contain 2,125 compiled variants and 188 startup combinations.
-  All 1,176 pipelines linked offline. The release measurements above predate
-  these additions.
+  All 1,176 pipelines linked offline. The E91 Dust II and
+  Office trials predate these additions.
 
 ## Dust II and Office, December 13
 

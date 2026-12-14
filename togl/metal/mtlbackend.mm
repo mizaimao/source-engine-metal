@@ -2093,6 +2093,14 @@ kernel void sumTiles(device const uint *counts [[buffer(0)]], constant uint &len
 }
 
 
+// The same materials must pass the depth check and retain the panel's sRGB view.
+static bool isWinPanelDecoration(const char *material) {
+    return material &&
+           (!strcasecmp(material, "vgui/../hud/win_panel_bgstar") ||
+            !strcasecmp(material, "vgui/../hud/avatar_glow_64") ||
+            !strcasecmp(material, "vgui/../hud/win_panel_mvpstar"));
+}
+
 bool drawKeepsUniformHud(const Draw &draw) {
     const DrawState &st = draw.state;
     const bool clear = s->pendingHudClear && s->pendingHudClear == s->hudDepth;
@@ -2103,7 +2111,7 @@ bool drawKeepsUniformHud(const Draw &draw) {
         // in [0,1], so unbiased LEQUAL against the known clear depth passes, including at Z=1.
         const bool hudMaterial = draw.material && (!strcasecmp(draw.material,"vgui/avatar_default_64") ||
                                                !strcasecmp(draw.material,"vgui/avatar_default-t_64") ||
-                                               !strcasecmp(draw.material,"vgui/../hud/win_panel_bgstar"));
+                                               isWinPanelDecoration(draw.material));
         if (!clear || !hudMaterial || !draw.psName || strcmp(draw.psName,"vertexlit_and_unlit_generic_ps20b") ||
             st.depthFunction != GL_LEQUAL || st.biasUnits || st.biasFactor || st.clipPlane ||
             !(st.depthRange[0] >= 0 && st.depthRange[0] <= 1 && st.depthRange[1] >= 0 && st.depthRange[1] <= 1))
@@ -2264,7 +2272,7 @@ bool DrawIndexed(const Draw &draw) {
         }
         // Keep the panel on the same sRGB view it used with a depth attachment.
         if (omit && s->render && s->wanted.srgb != s->encoding.srgb && draw.state.depthTest &&
-            draw.material && !strcasecmp(draw.material,"vgui/../hud/win_panel_bgstar"))
+            isWinPanelDecoration(draw.material))
             endEncoders();
         const bool wantSrgb = s->wanted.srgb;
         if (!(st.colorMask & 15) ||

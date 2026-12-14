@@ -6,10 +6,15 @@ I share this work as is and may occasionally push updates for my own use. Issues
 
 [Renderer experiments and results](measurements/README.md) · [Early tests](measurements/history.md) · [100 follow-up trials](measurements/trials.md)
 
-## OpenGL vs. Metal E91
+**E162 is the current renderer.** It draws the round-end avatar glow
+and MVP star with fewer full-screen buffer operations. On the M5 Air
+the ten seconds containing the card used **0.84 W less** than E91.
+The saving depends on how often the card appears.
+[Inferno power, latency and image checks](measurements/README.md#e162-on-inferno)
 
-E91 is the current version of this project's Metal renderer. On the M5
-MacBook Air, it presented **119.44 fps at 4K** while the GPU averaged
+## OpenGL vs. Metal E91 on Dust II
+
+On the M5 MacBook Air, E91 presented **119.44 fps at 4K** while the GPU averaged
 **1.46 W**, about one sixth of the earlier OpenGL reading.
 
 | M5 MacBook Air, Dust II | OpenGL | Metal E91 |
@@ -41,6 +46,7 @@ never an issue on my actively cooled M1 Max.
 | [Metal E22](measurements/history.md#hud-and-color) | Metal kept HUD draws color-only until they needed depth or stencil. | In the same test, GPU power fell **84%** to 1.38 W and GPU time fell **27%** to 4.62 ms. |
 | [Metal E31](measurements/history.md#camera-cuts-input-and-menus) | E31c drew the round-end panel with fewer operations and the same colors. | With the panel visible, the M1 Max drew **0.91 W less** (25.04 W to 24.13 W). |
 | [Metal E91](measurements/README.md#what-changed-in-e91) | The engine set frame deadlines. Metal reused bindings and copied fewer shader constants. | The M5 Air averaged **8.35 ms** from frame start to presentation at 4K. Game CPU power was 0.205 W. |
+| [Metal E162](measurements/README.md#e162-on-inferno) | Two more round-end images can keep the HUD pass color-only. | In a 30-second Inferno replay on the M5 Air, whole power fell from 10.76 to 10.45 W. Frame start to presentation averaged 8.95 and 9.05 ms. |
 
 The M1 Max panel test used the built-in display. A separate 4K test on an
 external 60 Hz display paired OpenGL with E22. Whole-Mac power fell from
