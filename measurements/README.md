@@ -33,8 +33,11 @@ and E91. The higher-numbered trials remain experiments.
   Skinned draws and unrecognized programs take the full copy. Review the table in
   `usesRigidRegisters` when editing shader registers or the order of dynamic options.
 - The E31c round-end panel keeps hardware colour blending when the sRGB view
-  changes. The shader lists now include 2,124 variants, 187 startup combinations
-  and 1,000 startup pipelines.
+  changes. The measured E91 release shipped 2,124 variants, 187 startup
+  combinations and 1,000 startup pipelines. A later coverage pass added 161
+  pipeline configurations using the same shaders. All 1,161 linked offline.
+  All 36 game replays prepared 1,159 at startup. The last two additions
+  came from those replays.
 
 ## Dust II and Office, December 13
 
