@@ -1578,6 +1578,19 @@ MTLScissorRect scissorRect(const DrawState &d) {
     return {(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)};
 }
 
+// Metal, like OpenGL, counts the constant depth bias in steps of the depth format. The engine sends two kinds of
+// value (ApplyZBias in shaderapidx8.cpp):
+// - For the frame's depth (Depth32Float_Stencil8), Direct3D 9's, which is added to depth as it is (Source uses
+//   -2^-18 for decals). At the far end of the range (0.5 to 1), where decals fight walls, a step of Depth32Float
+//   is 2^-24. ToGL passes the value to OpenGL unchanged, which makes it almost nothing, and a decal far away then
+//   lost to its wall here (de_dust2, decals/bills04a).
+// - For a shadow map (Depth16Unorm: the flashlight's and env_projectedtexture's), mat_depthbias_shadowmap, which
+//   ToGL already gives in OpenGL's steps (40, shaderdevicedx8.cpp). Times 2^24 it moved every shadow caster to
+//   the far end, and nothing was in shadow.
+float depthBiasSteps(float units) {
+    return s->depthFormat == MTLPixelFormatDepth16Unorm ? units : units * 16777216.0f;
+}
+
 // Draw state that is not part of a pipeline or a depth-stencil state.
 void encodeDelta(const DrawState &d, const DrawState &p) {
     id<MTLRenderCommandEncoder> e = s->render;
@@ -1596,7 +1609,7 @@ void encodeDelta(const DrawState &d, const DrawState &p) {
     if (d.polygonMode != p.polygonMode)
         [e setTriangleFillMode:d.polygonMode == GL_LINE ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
     if (d.biasUnits != p.biasUnits || d.biasFactor != p.biasFactor)
-        [e setDepthBias:d.biasUnits * 16777216.0f slopeScale:d.biasFactor clamp:0];
+        [e setDepthBias:depthBiasSteps(d.biasUnits) slopeScale:d.biasFactor clamp:0];
     if (d.depthTest != p.depthTest || d.depthWrite != p.depthWrite || d.depthFunction != p.depthFunction ||
         d.stencil || p.stencil)
         [e setDepthStencilState:depthState(d)];
@@ -1617,11 +1630,7 @@ void encodeFixed(const DrawState &d) {
     } else
         [e setCullMode:MTLCullModeNone];
     [e setTriangleFillMode:d.polygonMode == GL_LINE ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
-    // Direct3D 9 adds its constant bias to depth as it is (Source uses -2^-18 for decals); OpenGL and Metal
-    // count it in steps of the depth format. For Depth32Float at the far end of the range (0.5 to 1), where
-    // decals fight walls, a step is 2^-24. ToGL passes the Direct3D value to OpenGL unchanged, which makes
-    // it almost nothing, and a decal far away then lost to its wall here (de_dust2, decals/bills04a).
-    [e setDepthBias:d.biasUnits * 16777216.0f slopeScale:d.biasFactor clamp:0];
+    [e setDepthBias:depthBiasSteps(d.biasUnits) slopeScale:d.biasFactor clamp:0];
     [e setDepthStencilState:depthState(d)];
     [e setStencilReferenceValue:d.stencilRef & 0xff];
     [e setBlendColorRed:d.blendColor[0] green:d.blendColor[1] blue:d.blendColor[2] alpha:d.blendColor[3]];
