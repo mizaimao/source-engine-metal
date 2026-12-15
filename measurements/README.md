@@ -63,6 +63,35 @@ levels in at least one 8-bit channel. The rest changed by one. Small
 differences also occurred before the card appeared. No new programs
 or pipelines compiled during those runs.
 
+## E162 on Dust II, December 14
+
+E162 and E91 measure the same on the Dust II replay. That replay never shows
+the round-end card, which is the one thing E162 draws differently.
+
+| M5 Air, Dust II | Whole Mac W | GPU W | Game CPU W | GPU ms | Delay ms | Presented/s |
+|---|---:|---:|---:|---:|---:|---:|
+| E91 | 10.190 | 1.260 | 0.195 | 5.270 | 8.284 | 119.73 |
+| E162 | 10.200 | 1.270 | 0.195 | 5.244 | 8.275 | 119.64 |
+| E162 minus E91 | +0.010 | +0.010 | 0.000 | -0.025 | -0.010 | -0.09 |
+
+Values and changes are rounded separately. Four matched pairs ran in one
+session, with E91 first in the first and last pair and E162 first in the
+middle two. E162 was release 1.0.162 as installed, with its own shader lists.
+E91 was the December 13 test build. The replay, the display (3840 x 2160 at
+120 Hz), the 120 fps cap, vsync off and the method are those of
+[the December 13 rows](#dust-ii-and-office-december-13). The Air was on its
+charger at 100% charge.
+
+Whole-Mac differences in the four pairs were +0.02, +0.05, -0.04 and +0.01 W.
+No shaders or pipelines were built during the samples. In the first E91 run
+another process briefly used 81% of a core. The other three pairs give
++0.007 W.
+
+The same E91 build read 10.633 W, 1.463 W and 4.690 ms on December 13. On
+December 14 the GPU's mean clock while active was 528 MHz, against 601 MHz
+that day. A lower clock lowers GPU power and lengthens GPU time per frame.
+Why the clock differed is not known. Compare versions within one session.
+
 ## Display synchronization on two Macs
 
 `mat_metal_sync 1` synchronizes the display layer: frames go to the screen at

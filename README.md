@@ -12,25 +12,26 @@ the ten seconds containing the card used **0.84 W less** than E91.
 The saving depends on how often the card appears.
 [Inferno power, latency and image checks](measurements/README.md#e162-on-inferno)
 
-## OpenGL vs. Metal E91 on Dust II
+## OpenGL vs. Metal E162 on Dust II
 
-On the M5 MacBook Air, E91 presented **119.44 fps at 4K** while the GPU averaged
-**1.46 W**, about one sixth of the earlier OpenGL reading.
+On the M5 MacBook Air, E162 presented **119.64 fps at 4K** while the GPU averaged
+**1.27 W**, about one seventh of the earlier OpenGL reading.
 
-| M5 MacBook Air, Dust II | OpenGL | Metal E91 |
+| M5 MacBook Air, Dust II | OpenGL | Metal E162 |
 |:---|---:|---:|
-| GPU power | 8.70 W | **1.46 W** |
-| GPU time per target frame | 6.29 ms | **4.69 ms** |
-| Whole Mac power | 30.2 W | **10.6 W** |
+| GPU power | 8.70 W | **1.27 W** |
+| GPU time per target frame | 6.29 ms | **5.24 ms** |
+| Whole Mac power | 30.2 W | **10.20 W** |
 
 Both sessions used the same Dust II replay at 3840 × 2160 on a 120 Hz external
 display, with a 120 fps cap and vsync off. GPU time per target frame is the
 game's GPU time per second divided by 120.
 
-**These were separate tests.** OpenGL ran three times in the E22 session and
-E91 ran four times two days later. Each power sample lasted 30 seconds. The
-Air was charging and other apps were active during the E91 test, so the
-whole-Mac difference cannot be attributed to the renderer alone.
+**These were separate tests.** OpenGL ran three times in the earlier E22 session and
+E162 ran four times on December 14. Each power sample lasted 30 seconds.
+Readings also vary from one session to the next, so the whole-Mac difference
+cannot be attributed to the renderer alone.
+[E162 on Dust II](measurements/README.md#e162-on-dust-ii-december-14)
 
 I also played matches with 12 bots on my M5 MacBook Air (10-core GPU).
 The whole Mac drew **9.5–12 W** on most maps. The most demanding map so far
