@@ -15,6 +15,7 @@ E91 and the two round-end images from E162.
 | What happened in particular scenes? | [Camera cuts, input and menus](history.md#camera-cuts-input-and-menus) | E31c saved about 0.91 W while the round-end panel was on screen. |
 | Can the renderer do less work per draw? | [State reuse](trials.md#state-reuse) | Individual changes were small. E40 also changed the picture. |
 | Can display synchronization cut kernel CPU use? | [Frame scheduling](trials.md#frame-scheduling) | Yes, at a latency cost. In a separate four-block check E50 saved 4.45 W but added 4.94 ms against E31c. |
+| Does display synchronization save the same on every Mac? | [Display synchronization on two Macs](#display-synchronization-on-two-macs) | No. It saved 4.36 W on the M1 Max and 0.46 W on the M5 Air for a similar delay. The difference is unexplained. |
 | Does less memory traffic save energy? | [Memory and exposure](trials.md#memory-and-exposure) | Check frames shown as well as watts. E61 saved power but presented fewer frames. |
 | Which combination held up? | [CPU work and deadlines](trials.md#cpu-work-and-deadlines) | E91 saved power across repeated comparisons with little change in delay. |
 | What still needs testing? | [Follow-ups to E91](trials.md#follow-ups-to-e91) | E117 reused shader inputs on 64.7% of draws. Eight new pairs failed to reproduce the saving. |
@@ -61,6 +62,42 @@ version matched exactly at all 11 frames. Between versions, 9,694 of
 levels in at least one 8-bit channel. The rest changed by one. Small
 differences also occurred before the card appeared. No new programs
 or pipelines compiled during those runs.
+
+## Display synchronization on two Macs
+
+`mat_metal_sync 1` synchronizes the display layer: frames go to the screen at
+its refresh while the game keeps vsync off and its 120 fps cap. With the
+default `0`, each frame goes to the screen at once. The setting was measured
+on both test Macs.
+
+| Sync on compared with off | M1 Max, internal display | M5 MacBook Air, 4K display at 120 Hz |
+|---|---:|---:|
+| Whole Mac | -4.36 W in 4 of 4 pairs | -0.46 W in one pair |
+| Frame start to screen | 9.30 to 15.48 ms | 9.36 to 14.72 ms |
+| Frames shown per second | +8.64, from about 106.6 | 119.7 to 113.5 |
+| Kernel, share of one core | 85.8% to 11.6% | 9.8% to 8.5% |
+| GPU power | -0.033 W | -0.03 W |
+
+- M1 Max: trial E42 against E22 on the seeded Dust II replay at 3024 x 1898,
+  four pairs. E42 kept the direct path while the layer was synchronized. Chip
+  CPU power fell 0.92 W and memory power 0.59 W. About 2.8 W of the saving
+  belongs to no measured part. See [State reuse](trials.md#state-reuse).
+- M5 Air: E162 on the Inferno replay at 3840 x 2160, on the charger, one
+  launch per setting. The released switch also turns direct presentation off,
+  so both launches ran with it off to isolate the synchronization. Compared with
+  the default of direct presentation on and sync off (11.01 W, 9.16 ms),
+  `mat_metal_sync 1` drew about 0.2 W more. The Air's kernel share is
+  `kernel_task` in `top`. The M1 Max's comes from process counters.
+
+The difference between the two Macs is unexplained. With sync off the M1 Max
+kernel uses most of a core and the M5 kernel about a tenth of one, and
+synchronization removes that cost where it exists. The cause may be a hardware
+difference between the two chips. Nothing here tests that. The two measurements
+also differ in display, resolution, map and build, and the Air figure is a
+single pair.
+
+Sync stays off by default. `mat_metal_sync 1` suits a Mac that shows the
+M1 Max's kernel cost if about 6 ms more delay is acceptable.
 
 ## What changed in E91
 
