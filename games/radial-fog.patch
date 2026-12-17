@@ -1,0 +1,344 @@
+--- a/cable_ps20b.metal
++++ b/cable_ps20b.metal
+@@ -59,6 +59,6 @@
+ 	resultColor.xyz = lightDirDotNormalMap * ( textureColor.rgb * i.directionalLightColor.rgb );
+ 	resultColor.a = textureColor.a * i.directionalLightColor.a;
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 	return FinalOutput( resultColor, fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, (WRITE_DEPTH_TO_DESTALPHA != 0), i.worldPos_projPosZ.w, c );
+ }
+--- a/common_ps_fxc.metal
++++ b/common_ps_fxc.metal
+@@ -168,8 +168,15 @@
+ #endif
+ }
+ 
+-static inline float CalcPixelFogFactor( int iPIXELFOGTYPE, const float4 fogParams, const float flEyePosZ, const float flWorldPosZ, const float flProjPosZ )
++// How far the range fog has to reach: the distance from the eye where the map asks for it ("fogradial"), else the
++// depth into the screen. The engine says which in the y of the fog parameters, which range fog has no other use for.
++static inline float FogDistance( const float4 fogParams, const float3 vEyePos, const float3 vWorldPos, const float flProjPosZ )
+ {
++	return fogParams.y > 0.0f ? distance( vEyePos, vWorldPos ) : flProjPosZ;
++}
++
++static inline float CalcPixelFogFactor( int iPIXELFOGTYPE, const float4 fogParams, const float3 vEyePos, const float3 vWorldPos, const float flProjPosZ )
++{
+ 	float retVal;
+ 	if ( iPIXELFOGTYPE == PIXEL_FOG_TYPE_NONE )
+ 	{
+@@ -177,11 +184,11 @@
+ 	}
+ 	if ( iPIXELFOGTYPE == PIXEL_FOG_TYPE_RANGE ) //range fog, or no fog depending on fog parameters
+ 	{
+-		retVal = CalcRangeFog( flProjPosZ, fogParams.x, fogParams.z, fogParams.w );
++		retVal = CalcRangeFog( FogDistance( fogParams, vEyePos, vWorldPos, flProjPosZ ), fogParams.x, fogParams.z, fogParams.w );
+ 	}
+ 	else if ( iPIXELFOGTYPE == PIXEL_FOG_TYPE_HEIGHT ) //height fog
+ 	{
+-		retVal = CalcWaterFogAlpha( fogParams.y, flEyePosZ, flWorldPosZ, flProjPosZ, fogParams.w );
++		retVal = CalcWaterFogAlpha( fogParams.y, vEyePos.z, vWorldPos.z, flProjPosZ, fogParams.w );
+ 	}
+ 
+ 	return retVal;
+--- a/decalbasetimeslightmapalphablendselfillum2_ps20b.metal
++++ b/decalbasetimeslightmapalphablendselfillum2_ps20b.metal
+@@ -39,6 +39,6 @@
+ {
+ 	HALF4 result = tex2D( SAMPLER_2D( s, BaseTextureSampler ), i.vTexCoord0.xy );
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 	return FinalOutput( result, fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, c );
+ }
+--- a/decalmodulate_ps20b.metal
++++ b/decalmodulate_ps20b.metal
+@@ -37,7 +37,7 @@
+ static float4 pixelMain(PS_INPUT i, PS_SAMPLERS s, constant SourceConstants &c) {
+ 	float4 result = tex2D( SAMPLER_2D(s, TexSampler), i.baseTexCoord.xy );
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 
+ 	// Since we're blending with a mod2x, we need to compensate with this hack
+ 	// NOTE: If the fog color (not fog density) is extremely dark, this can makes some decals seem
+--- a/eyes_flashlight_ps20b.metal
++++ b/eyes_flashlight_ps20b.metal
+@@ -112,7 +112,7 @@
+ #if defined( SHADER_MODEL_PS_1_1 ) || defined ( SHADER_MODEL_PS_1_4 )
+ 	return float4( outcolor, baseSample.a );
+ #else
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.z, i.worldPos.z, i.projPos.z );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.xyz, i.worldPos.xyz, i.projPos.z );
+ 	return FinalOutput( float4( outcolor, 1.0f ), fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, c );
+ #endif
+ 
+--- a/eyes_ps20b.metal
++++ b/eyes_ps20b.metal
+@@ -74,6 +74,6 @@
+ 	bWriteDepthToAlpha = WRITE_DEPTH_TO_DESTALPHA != 0;
+ #endif
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 	return FinalOutput( result, fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, bWriteDepthToAlpha, i.worldPos_projPosZ.w, c );
+ }
+--- a/flashlight_ps20b.metal
++++ b/flashlight_ps20b.metal
+@@ -248,7 +248,7 @@
+ 	outColor = spotColor * baseColor.xyz * saturate( nDotL );
+ 	outColor *= flAtten;
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.z, i.worldPos_worldTransition.z, i.projPos.z );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.xyz, i.worldPos_worldTransition.xyz, i.projPos.z );
+ 	return FinalOutput( float4(outColor, baseColor.a) , fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, c );
+ 
+ 	// _X360 only: the closing braces of the early-out blocks above ("so we can jump over all of the
+--- a/lightmappedgeneric_decal_ps20b.metal
++++ b/lightmappedgeneric_decal_ps20b.metal
+@@ -74,6 +74,6 @@
+ 	// Modulate by per-vertex factor
+ 	resultColor = resultColor * i.vColor;
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 	return FinalOutput( resultColor, fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, c );
+ }
+--- a/lightmappedgeneric_ps20b.metal
++++ b/lightmappedgeneric_ps20b.metal
+@@ -611,7 +611,7 @@
+ 	bWriteDepthToAlpha = ( WRITE_DEPTH_TO_DESTALPHA != 0 ) && ( WRITEWATERFOGTODESTALPHA == 0 );
+ #endif
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 
+ #if WRITEWATERFOGTODESTALPHA && (PIXELFOGTYPE == PIXEL_FOG_TYPE_HEIGHT)
+ 	alpha = fogFactor;
+--- a/modulate_ps20b.metal
++++ b/modulate_ps20b.metal
+@@ -47,6 +47,6 @@
+ 	float4 resultColor = saturate( textureColor * i.vColor );
+ 	resultColor.rgb = lerp( g_WhiteGrayMix.rgb, resultColor.rgb, resultColor.a );
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 	return FinalOutput( resultColor, fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_NONE, (WRITE_DEPTH_TO_DESTALPHA != 0), i.worldPos_projPosZ.w, c );
+ }
+--- a/particlesphere_ps20b.metal
++++ b/particlesphere_ps20b.metal
+@@ -81,6 +81,6 @@
+ #		endif
+ #	endif
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 	return FinalOutput( vOutput, fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, c );
+ }
+--- a/refract_ps20b.metal
++++ b/refract_ps20b.metal
+@@ -125,7 +125,7 @@
+ 
+ 	float3 result;
+ 
+-	float pixelFogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float pixelFogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 
+ #if FADEOUTONSILHOUETTE
+ 	//float blend = -i.projNormal.z;
+--- a/shadow_ps20b.metal
++++ b/shadow_ps20b.metal
+@@ -63,7 +63,7 @@
+ 
+ 	float alpha = 1.0f;
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 
+ 	// Apply fog here to compensate for our srcColor*dstColor alpha blend into already fogged pixels
+ 	result.rgb = 1.0f - ( ( 1.0f - result.rgb ) * pow( ( 1.0f - fogFactor ), 4.0f ) );
+--- a/shatteredglass_ps20b.metal
++++ b/shatteredglass_ps20b.metal
+@@ -156,6 +156,6 @@
+ 	// Do it somewhat unlit
+ 	HALF3 result = albedo*(g_OverbrightFactor.z*diffuseLighting + g_OverbrightFactor.y) + specularLighting;
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 	return FinalOutput( HALF4( result, alpha ), fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, c );
+ }
+--- a/sprite_ps20b.metal
++++ b/sprite_ps20b.metal
+@@ -52,7 +52,7 @@
+ 	sample.xyz *= g_HDRColorScale;
+ #endif
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ #if SRGB
+ 	result = FinalOutput( sample, fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, c );
+ #else
+--- a/teeth_flashlight_ps20b.metal
++++ b/teeth_flashlight_ps20b.metal
+@@ -84,6 +84,6 @@
+ 	float4 baseSample = tex2D( BaseTextureSampler, i.baseTexCoord.xy );
+ 	result *= baseSample.rgb;									// Multiply by base map and diffuse
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.z, i.worldPos.z, i.projPos.z );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.xyz, i.worldPos.xyz, i.projPos.z );
+ 	return FinalOutput( float4( result, baseSample.a ), fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, c );
+ }
+--- a/teeth_ps20b.metal
++++ b/teeth_ps20b.metal
+@@ -52,6 +52,6 @@
+ 	result.a = baseSample.a;
+ 
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 	return FinalOutput( result, fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, (WRITE_DEPTH_TO_DESTALPHA != 0), i.worldPos_projPosZ.w, c );
+ }
+--- a/unlittwotexture_ps20b.metal
++++ b/unlittwotexture_ps20b.metal
+@@ -77,7 +77,7 @@
+ 	HALF4 result = baseColor * baseColor2 * g_DiffuseModulation;
+ 	float alpha = 1.0f;
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos_SpecExponent.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 	return FinalOutput( float4( result.rgb, alpha ), fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, (WRITE_DEPTH_TO_DESTALPHA != 0), i.worldPos_projPosZ.w, c );
+ #endif
+ }
+--- a/vertexlit_and_unlit_generic_bump_ps20b.metal
++++ b/vertexlit_and_unlit_generic_bump_ps20b.metal
+@@ -141,10 +141,10 @@
+ };
+ 
+ // Calculate both types of Fog and lerp to get result
+-static inline float CalcPixelFogFactorConst( float fPixelFogType, const float4 fogParams, const float flEyePosZ, const float flWorldPosZ, const float flProjPosZ )
++static inline float CalcPixelFogFactorConst( float fPixelFogType, const float4 fogParams, const float3 vEyePos, const float3 vWorldPos, const float flProjPosZ )
+ {
+-	float fRangeFog = CalcRangeFog( flProjPosZ, fogParams.x, fogParams.z, fogParams.w );
+-	float fHeightFog = CalcWaterFogAlpha( fogParams.y, flEyePosZ, flWorldPosZ, flProjPosZ, fogParams.w );
++	float fRangeFog = CalcRangeFog( FogDistance( fogParams, vEyePos, vWorldPos, flProjPosZ ), fogParams.x, fogParams.z, fogParams.w );
++	float fHeightFog = CalcWaterFogAlpha( fogParams.y, vEyePos.z, vWorldPos.z, flProjPosZ, fogParams.w );
+ 	return lerp( fRangeFog, fHeightFog, fPixelFogType );
+ }
+ 
+@@ -334,9 +334,9 @@
+ 	float3 result = diffuseComponent + specularLighting;
+ 
+ #if defined(SHADER_MODEL_PS_2_0)
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ #else
+-	float fogFactor = CalcPixelFogFactorConst( g_fPixelFogType, g_FogParams, g_EyePos.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactorConst( g_fPixelFogType, g_FogParams, g_EyePos.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ #endif
+ 
+ #if defined( SHADER_MODEL_PS_2_0 )
+--- a/vertexlit_and_unlit_generic_ps20b.metal
++++ b/vertexlit_and_unlit_generic_ps20b.metal
+@@ -185,13 +185,14 @@
+ 
+ 
+ // Calculate unified fog
+-static inline float CalcPixelFogFactorConst( float fPixelFogType, const float4 fogParams, const float flEyePosZ, const float flWorldPosZ, const float flProjPosZ )
++static inline float CalcPixelFogFactorConst( float fPixelFogType, const float4 fogParams, const float3 vEyePos, const float3 vWorldPos, const float flProjPosZ )
+ {
+-	float flDepthBelowWater = fPixelFogType*fogParams.y - flWorldPosZ;  // above water = negative, below water = positive
+-	float flDepthBelowEye = fPixelFogType*flEyePosZ - flWorldPosZ;		// above eye = negative, below eye = positive
++	float flDepthBelowWater = fPixelFogType*fogParams.y - vWorldPos.z;  // above water = negative, below water = positive
++	float flDepthBelowEye = fPixelFogType*vEyePos.z - vWorldPos.z;		// above eye = negative, below eye = positive
+ 	// if fPixelFogType == 0, then flDepthBelowWater == flDepthBelowEye and frac will be 1
+ 	float frac = (flDepthBelowEye == 0) ? 1 : saturate(flDepthBelowWater/flDepthBelowEye);
+-	return saturate( min(fogParams.z, flProjPosZ * fogParams.w * frac - fogParams.x) );
++	float flDistance = (fPixelFogType == 0) ? FogDistance( fogParams, vEyePos, vWorldPos, flProjPosZ ) : flProjPosZ;
++	return saturate( min(fogParams.z, flDistance * fogParams.w * frac - fogParams.x) );
+ }
+ 
+ // Blend both types of Fog and lerp to get result
+@@ -486,13 +487,13 @@
+ #	endif
+ 
+ #if defined( SHADER_MODEL_PS_2_0 )
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.z, i.worldPos_projPosZ.z, i.projPos.z );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.xyz, i.worldPos_projPosZ.xyz, i.projPos.z );
+ 	#if (PIXELFOGTYPE == PIXEL_FOG_TYPE_HEIGHT)
+ 		alpha = lerp( alpha, fogFactor, g_fWriteWaterFogToDestAlpha );
+ 	#endif
+ 	return FinalOutput( float4( result.rgb, alpha ), fogFactor, PIXELFOGTYPE, TONEMAP_SCALE_LINEAR, false, i.projPos.z, c );
+ #else // 2b or higher
+-	float fogFactor = CalcPixelFogFactorConst( g_fPixelFogType, g_FogParams, g_EyePos.z, i.worldPos_projPosZ.z, i.projPos.z );
++	float fogFactor = CalcPixelFogFactorConst( g_fPixelFogType, g_FogParams, g_EyePos.xyz, i.worldPos_projPosZ.xyz, i.projPos.z );
+ 	alpha = lerp( alpha, fogFactor, g_fWriteWaterFogToDestAlpha ); // Use the fog factor if it's height fog
+ 	return FinalOutputConst( float4( result.rgb, alpha ), fogFactor, g_fPixelFogType, TONEMAP_SCALE_LINEAR, g_fWriteDepthToAlpha, i.projPos.z, c );
+ #endif
+--- a/water_ps20b.metal
++++ b/water_ps20b.metal
+@@ -54,6 +54,7 @@
+ #endif
+ 	float4 vProjPos;
+ 	float4 pixelFogParams;
++	float fFogDistance;
+ 	float fWaterFogStart;
+ 	float fWaterFogEndMinusStart;
+ };
+@@ -268,7 +269,7 @@
+ 	}
+ 
+ #if (PIXELFOGTYPE == PIXEL_FOG_TYPE_RANGE)
+-	fogFactor = CalcRangeFog( i.vProjPos.z, i.pixelFogParams.x, i.pixelFogParams.z, i.pixelFogParams.w );
++	fogFactor = CalcRangeFog( i.fFogDistance, i.pixelFogParams.x, i.pixelFogParams.z, i.pixelFogParams.w );
+ #else
+ 	fogFactor = 0;
+ #endif
+@@ -321,7 +322,7 @@
+ 	float4 vBumpTexCoord			[[user(TEXCOORD0)]];	// float2
+ 	float4 vTangentEyeVect			[[user(TEXCOORD1)]];	// half3
+ 	float4 vReflectXY_vRefractYX	[[user(TEXCOORD2)]];
+-	float4 W						[[user(TEXCOORD3)]];	// float
++	float4 W						[[user(TEXCOORD3)]];	// float; yzw: from the surface to the eye
+ 	float4 vProjPos					[[user(TEXCOORD4)]];
+ 	float4 screenCoord				[[user(TEXCOORD5)]];	// float
+ #if MULTITEXTURE
+@@ -362,6 +363,7 @@
+ #endif
+ 	params.vProjPos = i.vProjPos;
+ 	params.pixelFogParams = g_PixelFogParams;
++	params.fFogDistance = FogDistance( g_PixelFogParams, i.W.yzw, float3( 0.0f ), i.vProjPos.z );
+ 	params.fWaterFogStart = g_WaterFogStart;
+ 	params.fWaterFogEndMinusStart = g_WaterFogEndMinusStart;
+ 
+--- a/water_vs20.metal
++++ b/water_vs20.metal
+@@ -85,6 +85,7 @@
+ 
+ 	// Eye vector
+ 	float3 vWorldEyeVect = cEyePos - vWorldPos;
++	o.W.yzw = vWorldEyeVect;	// for fog by distance, see FogDistance in common_ps_fxc.metal
+ 	// Transform to the tangent space
+ 	o.vTangentEyeVect.x = dot( vWorldEyeVect, v.tangent.xyz );
+ 	o.vTangentEyeVect.y = dot( vWorldEyeVect, v.binormal.xyz );
+--- a/watercheap_ps20b.metal
++++ b/watercheap_ps20b.metal
+@@ -169,7 +169,7 @@
+ 
+ 
+ #if (PIXELFOGTYPE == PIXEL_FOG_TYPE_RANGE)
+-	float fogFactor = CalcRangeFog( i.vRefract_W_ProjZ.w, g_PixelFogParams.x, g_PixelFogParams.z, g_PixelFogParams.w );
++	float fogFactor = CalcRangeFog( FogDistance( g_PixelFogParams, i.worldSpaceEyeVect.xyz / VSHADER_VECT_SCALE, float3( 0.0f ), i.vRefract_W_ProjZ.w ), g_PixelFogParams.x, g_PixelFogParams.z, g_PixelFogParams.w );
+ #else
+ 	float fogFactor = 0;
+ #endif
+--- a/worldtwotextureblend_ps20b.metal
++++ b/worldtwotextureblend_ps20b.metal
+@@ -267,7 +267,7 @@
+ 	HALF3 specularLighting = HALF3( 0.0f, 0.0f, 0.0f );
+ 	HALF3 result = diffuseComponent + specularLighting;
+ 
+-	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.z, i.worldPos_projPosZ.z, i.worldPos_projPosZ.w );
++	float fogFactor = CalcPixelFogFactor( PIXELFOGTYPE, g_FogParams, g_EyePos.xyz, i.worldPos_projPosZ.xyz, i.worldPos_projPosZ.w );
+ 
+ #if WRITEWATERFOGTODESTALPHA && (PIXELFOGTYPE == PIXEL_FOG_TYPE_HEIGHT)
+ 	alpha = fogFactor;

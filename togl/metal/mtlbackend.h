@@ -15,6 +15,9 @@
 
 namespace mtl {
 
+// MTLSamplerDescriptor.maxAnisotropy accepts values from 1 through 16.
+constexpr unsigned kMaxAnisotropy = 16;
+
 // Texture storage. Each is one Metal pixel format; mtlcontext.cpp picks it from the Direct3D format
 // and converts texels where no Metal format holds them as Direct3D lays them out.
 enum Format {

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build the pinned runtime dependencies into a local prefix.
 set -euo pipefail
+jobs=${SOURCE_METAL_JOBS:-4}
 third="$1/thirdparty"
 work="$2"
 prefix="$work/prefix"
@@ -9,14 +10,14 @@ export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 checkout() {
     local url=$1 dir=$2 tag=$3 rev=$4
     if [[ ! -d "$dir/.git" ]]; then git clone --quiet --depth 1 --branch "$tag" "$url" "$dir"; fi
-    [[ $(git -C "$dir" rev-parse HEAD) == "$rev" ]]
+    [[ $(git -C "$dir" rev-parse HEAD) == "$rev" ]] || { echo "Wrong source revision for $tag" >&2; exit 1; }
 }
 build_cmake() {
     local source=$1 out=$2
     shift 2
     cmake -S "$source" -B "$work/$out" -DCMAKE_INSTALL_PREFIX="$prefix" \
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release "$@"
-    cmake --build "$work/$out" -j6
+    cmake --build "$work/$out" -j"$jobs"
     cmake --install "$work/$out"
 }
 archive="$work/src/SDL3-3.4.22.tar.gz"
@@ -45,5 +46,5 @@ cd "$work/fc"
 EXPAT_LIBS=-lexpat EXPAT_CFLAGS="-I$(xcrun --show-sdk-path)/usr/include" \
     "$work/src/fontconfig-2.15.0/configure" --prefix="$prefix" --disable-docs \
     --disable-static --disable-cache-build --with-default-fonts=/System/Library/Fonts --with-add-fonts=/Library/Fonts
-make -j6
+make -j"$jobs"
 make install

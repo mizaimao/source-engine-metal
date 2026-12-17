@@ -1294,7 +1294,11 @@ void GLMContext::DrawRangeElements( GLenum mode, GLuint start, GLuint end, GLsiz
 		out.minFilter = s.m_samp.m_packed.m_minFilter;
 		out.magFilter = s.m_samp.m_packed.m_magFilter;
 		out.mipFilter = s.m_samp.m_packed.m_mipFilter;
-		out.maxAnisotropy = s.m_samp.m_packed.m_maxAniso;
+		// D3D sets a limit on every sampler but selects anisotropic filtering
+		// per texture. Metal folds both choices into maxAnisotropy. In
+		// particular, plain trilinear must not inherit the per-texture 2x limit.
+		out.maxAnisotropy = out.minFilter == D3DTEXF_ANISOTROPIC && out.mipFilter != D3DTEXF_NONE
+			? s.m_samp.m_packed.m_maxAniso : 1;
 		out.minLod = s.m_samp.m_packed.m_minLOD;
 		out.compare = s.m_samp.m_packed.m_compareMode != 0;
 		out.srgb = s.m_samp.m_packed.m_srgb != 0;

@@ -73,13 +73,23 @@ struct PS_SAMPLERS
 #define BloomFactor						(c.pc[5].x)	// HLSL: float, register( c5 )
 
 // The HLSL's functions read the global samplers; here they are passed in, before c.
+// Preserve the stored scene and bloom values used by the regular composite.
+static float3 SceneRGB( float3 v )
+{
+	return float3( SrgbLinearToGamma(v.r), SrgbLinearToGamma(v.g), SrgbLinearToGamma(v.b) );
+}
+
 static float4 GetBloomColor( float2 bloomUV, Sampler2D BaseTextureSampler )
 {
 	#if ( LINEAR_INPUT == 1 )
 	{
 		// In this case, which is only used on OpenGL, we want sRGB data from this tex2D.
 		// Hence, we have to undo the sRGB conversion that we are forced to apply by OpenGL
-		return LinearToGamma( tex2D( BaseTextureSampler, bloomUV ) );
+		#if AA_ENABLE == 1
+			return float4( SceneRGB( tex2D( BaseTextureSampler, bloomUV ).rgb ), 1 );
+		#else
+			return LinearToGamma( tex2D( BaseTextureSampler, bloomUV ) );
+		#endif
 	}
 	#else
 	{
@@ -124,6 +134,42 @@ static float4 PerformColorCorrection( float4 outColor, float2 fbTexCoord,
 	return outColor;
 }
 
+// AA sees the same gamma-space image at every tap, including on sRGB inputs.
+// Use the scene's base level. FXAA takes fractional steps along the edge.
+static float3 SceneTap( Sampler2D scene, float2 uv )
+{
+	constexpr sampler linearEdge( coord::normalized, address::clamp_to_edge, filter::linear );
+	float3 color = scene.t.sample( linearEdge, uv, level(0.0f) ).rgb;
+#if LINEAR_INPUT == 1
+	return SceneRGB( color );
+#else
+	return color;
+#endif
+}
+
+static float3 FilterFXAA( Sampler2D scene, float2 uv, float2 pixel, float3 center )
+{
+	const float3 weights( 0.299f, 0.587f, 0.114f );
+	const float2 crossStep( pixel.x, -pixel.y );
+	float nw = dot( SceneTap( scene, uv - pixel ), weights );
+	float ne = dot( SceneTap( scene, uv + crossStep ), weights );
+	float sw = dot( SceneTap( scene, uv - crossStep ), weights );
+	float se = dot( SceneTap( scene, uv + pixel ), weights );
+	float mid = dot( center, weights );
+	float lo = min( mid, min( min( nw, ne ), min( sw, se ) ) );
+	float hi = max( mid, max( max( nw, ne ), max( sw, se ) ) );
+	if ( hi - lo < max( 0.03125f, hi * 0.125f ) )
+		return center;
+
+	float2 axis( (sw + se) - (nw + ne), (nw + sw) - (ne + se) );
+	float noise = max( (nw + ne + sw + se) / 32.0f, 1.0f / 128.0f );
+	float2 span = clamp( axis / (min( abs(axis.x), abs(axis.y) ) + noise), -8.0f, 8.0f ) * pixel;
+	float3 inner = (SceneTap( scene, uv - span / 6.0f ) + SceneTap( scene, uv + span / 6.0f )) * 0.5f;
+	float3 outer = (SceneTap( scene, uv - span * 0.5f ) + SceneTap( scene, uv + span * 0.5f )) * 0.25f + inner * 0.5f;
+	float luma = dot( outer, weights );
+	return luma < lo || luma > hi ? inner : outer;
+}
+
 // HLSL "out" parameters are references here. The HLSL names the (0,-1) neighbour sample "c",
 // which would hide the constants argument c; it is c_ here (its delta keeps the name dC).
 static float3 PerformAA( float3 baseColor, float2 fbTexCoord, thread float3 &unlike, thread float &unlikeSum, thread float &lerpFactor,
@@ -136,12 +182,10 @@ static float3 PerformAA( float3 baseColor, float2 fbTexCoord, thread float3 &unl
 	float4 lumS;
 	float  maxLumS;
 
-	// Set FAST_DELTAS to '1' to use Manhattan distance (in colour-space) rather than Euclidean distance:
-	// Note (not in the HLSL): FAST_DELTAS is a variable, not a macro, so the preprocessor reads it as 0
-	// in "#if ( FAST_DELTAS == 0 )" below and compiles the Euclidean distance, while the ?: picks the
-	// FAST_DELTAS == 1 constants. fxc does the same: Valve's bytecode has the dot products, 0.1875
-	// (DELTA_SCALE^2 / 3) and a COLOUR_DELTA_BASE of 0.5. MSL's preprocessor behaves alike.
-	const int	FAST_DELTAS					= 1;
+	// Valve's dot-product path needs its Euclidean threshold (0.11).
+	// The old code mixed this metric with the Manhattan threshold (0.5),
+	// higher than the 0.433 response even for a black-to-white edge.
+#define FAST_DELTAS 0
 #if AA_QUALITY_MODE == 0
 	const float COLOUR_DELTA_BASE			= (FAST_DELTAS == 0) ? 0.11f : 0.5f;
 	const float COLOUR_DELTA_CONTRAST		= 100;
@@ -169,17 +213,17 @@ static float3 PerformAA( float3 baseColor, float2 fbTexCoord, thread float3 &unl
 	// NOTE: These don't give us (+dX,+dY) and (-dX,-dY), we need to copy +dY: ( +dX, 0, +dY, -dX ) -> ( +dX, +dY, +dY, -dX )
 	// NOTE: tex2D() can't swizzle the source register in ps2x, so we have no
 	//       choice but to add each float2 offset to fbTexCoord one at a time :o/
- 	a  = tex2D( FBTextureSampler, fbTexCoord + texelDelta.yz ).rgb;	// ( 0,+1)
-	b  = tex2D( FBTextureSampler, fbTexCoord + texelDelta.xy ).rgb;	// (+1, 0)
-	c_ = tex2D( FBTextureSampler, fbTexCoord - texelDelta.yz ).rgb;	// ( 0,-1)
-	d  = tex2D( FBTextureSampler, fbTexCoord - texelDelta.xy ).rgb;	// (-1, 0)
+ 	a  = SceneTap( FBTextureSampler, fbTexCoord + texelDelta.yz );	// ( 0,+1)
+	b  = SceneTap( FBTextureSampler, fbTexCoord + texelDelta.xy );	// (+1, 0)
+	c_ = SceneTap( FBTextureSampler, fbTexCoord - texelDelta.yz );	// ( 0,-1)
+	d  = SceneTap( FBTextureSampler, fbTexCoord - texelDelta.xy );	// (-1, 0)
 #if AA_QUALITY_MODE == 1
 	// 9-tap method (do diagonal neighbours too)
-	e = tex2D( FBTextureSampler, fbTexCoord + texelDelta.wz ).rgb;	// (-1,+1)
-	f = tex2D( FBTextureSampler, fbTexCoord - texelDelta.wz ).rgb;	// (+1,-1)
+	e = SceneTap( FBTextureSampler, fbTexCoord + texelDelta.wz );	// (-1,+1)
+	f = SceneTap( FBTextureSampler, fbTexCoord - texelDelta.wz );	// (+1,-1)
 	texelDelta.y = texelDelta.z; // Can't quite get all 8 sample offsets from a single float4 with the allowed swizzles! :o/
-	g = tex2D( FBTextureSampler, fbTexCoord + texelDelta.xy ).rgb;	// (+1,+1)
-	h = tex2D( FBTextureSampler, fbTexCoord - texelDelta.xy ).rgb;	// (-1,-1)
+	g = SceneTap( FBTextureSampler, fbTexCoord + texelDelta.xy );	// (+1,+1)
+	h = SceneTap( FBTextureSampler, fbTexCoord - texelDelta.xy );	// (-1,-1)
 #endif // AA_QUALITY_MODE == 1
 
 	// Compute the like<-->unlike weights
@@ -244,7 +288,7 @@ static float3 PerformAA( float3 baseColor, float2 fbTexCoord, thread float3 &unl
 	lumS.x	= max( lumS.x,  lumS.y  );
 	maxLumS	= max( lumS.x,  maxLumS );
 #endif // AA_QUALITY_MODE == 1
-	float lumScale	= 1.0f / sqrt( maxLumS );
+	float lumScale	= rsqrt( max( maxLumS, 1e-12f ) );
 	weights		   *= lumScale;
 #if AA_QUALITY_MODE == 1
 	weights2	   *= lumScale;
@@ -265,8 +309,8 @@ static float3 PerformAA( float3 baseColor, float2 fbTexCoord, thread float3 &unl
 	unlikeSum  += dot(weights2, float4( 1 ));
 	unlike	   += weights2.x*e + weights2.y*f + weights2.z*g + weights2.w*h;
 #endif // AA_QUALITY_MODE == 1
-	// NOTE: this can cause div-by-zero, but lerpFactor ends up at zero in that case so it doesn't matter
-	unlike		= unlike / unlikeSum;
+	// A zero lerp weight cannot cancel a NaN in Metal's fast arithmetic.
+	unlike		= unlike / max( unlikeSum, 1e-6f );
 
 
 #if AA_REDUCE_ONE_PIXEL_LINE_BLUR
@@ -281,11 +325,11 @@ static float3 PerformAA( float3 baseColor, float2 fbTexCoord, thread float3 &unl
 	unlikeCentroid.x += dot( 1-weights,  float4(  0, +1,  0, -1 ) ); // This 2x4 matrix is the transpose of
 	unlikeCentroid.y += dot( 1-weights,  float4( +1,  0, -1,  0 ) ); // the neighbour sample texel offsets
 #if AA_QUALITY_MODE == 0
-	unlikeCentroid /= 4 - unlikeSum;
+	unlikeCentroid /= max( 4.0f - unlikeSum, 1e-6f );
 #else // AA_QUALITY_MODE == 0
 	unlikeCentroid.x += dot( 1-weights2, float4( -1, +1, +1, -1 ) );
 	unlikeCentroid.y += dot( 1-weights2, float4( +1, -1, +1, -1 ) );
-	unlikeCentroid /= 8 - unlikeSum;
+	unlikeCentroid /= max( 8.0f - unlikeSum, 1e-6f );
 #endif // AA_QUALITY_MODE == 0
 	float onePixelLineBias = 1 - saturate( length(unlikeCentroid) ); // OPTIMIZE: try using distSquared, remove this sqrt
 	onePixelLineBias = onePixelLineBlurReduction*saturate(ONE_PIXEL_LINE_BIAS_BASE + ONE_PIXEL_LINE_BIAS_CONTRAST*(onePixelLineBias - ONE_PIXEL_LINE_BIAS_BASE));
@@ -317,6 +361,7 @@ static float3 PerformAA( float3 baseColor, float2 fbTexCoord, thread float3 &unl
 	// Clamp the blend factor so that lone dot pixels aren't blurred into oblivion
 	lerpFactor = min( lerpFactor, MAX_LERP_FACTOR );
 	baseColor = lerp( baseColor, unlike, lerpFactor );
+#undef FAST_DELTAS
 
 	return baseColor;
 }
@@ -391,7 +436,11 @@ static float4 pixelMain( PS_INPUT i, PS_SAMPLERS s, constant SourceConstants &c 
 	{
 		// In this case, which is only used on OpenGL, we want sRGB data from this tex2D.
 		// Hence, we have to undo the sRGB conversion that we are forced to apply by OpenGL
-		baseColor = LinearToGamma( baseColor );
+		#if AA_ENABLE == 1
+			baseColor = SceneRGB( baseColor );
+		#else
+			baseColor = LinearToGamma( baseColor );
+		#endif
 	}
 	#endif
 
@@ -402,7 +451,10 @@ static float4 pixelMain( PS_INPUT i, PS_SAMPLERS s, constant SourceConstants &c 
 		float  unlikeSum, lerpFactor;
 		float3 unlike;
 
-		outColor.rgb = PerformAA( outColor.rgb, fbTexCoord, unlike, unlikeSum, lerpFactor, FBTextureSampler, c );
+		if ( tweakables.x < 0.0f )
+			outColor.rgb = FilterFXAA( FBTextureSampler, fbTexCoord, psTapOffs_Packed.xz, baseColor );
+		else
+			outColor.rgb = PerformAA( outColor.rgb, fbTexCoord, unlike, unlikeSum, lerpFactor, FBTextureSampler, c );
 
 		#if ( AA_DEBUG_MODE > 0 )
 		{
@@ -421,7 +473,11 @@ static float4 pixelMain( PS_INPUT i, PS_SAMPLERS s, constant SourceConstants &c 
 	// Go to linear since we're forced to do an sRGB write on OpenGL in ps2b
 	#if ( LINEAR_OUTPUT == 1 )
 	{
-		outColor = GammaToLinear( outColor );
+		#if AA_ENABLE == 1
+			outColor.rgb = float3( SrgbGammaToLinear( outColor.r ), SrgbGammaToLinear( outColor.g ), SrgbGammaToLinear( outColor.b ) );
+		#else
+			outColor = GammaToLinear( outColor );
+		#endif
 	}
 	#endif
 

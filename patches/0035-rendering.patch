@@ -1,0 +1,252 @@
+diff --git a/engine/gl_rsurf.cpp b/engine/gl_rsurf.cpp
+--- a/engine/gl_rsurf.cpp
++++ b/engine/gl_rsurf.cpp
+@@ -2822,4 +2822,5 @@ void R_SetFogVolumeState( int fogVolume, bool useHeightFog )
+ 		pRenderContext->FogEnd( pFogEndVar->GetFloatValueFast() );
+ 		pRenderContext->FogMaxDensity( 1.0 );
++		pRenderContext->FogRadial( false );
+ 	}
+ 	else
+diff --git a/game/client/view.h b/game/client/view.h
+--- a/game/client/view.h
++++ b/game/client/view.h
+@@ -26,4 +26,6 @@ class VPlane;
+ // near and far Z it uses to render the world.
+ #define VIEW_NEARZ	3
++// Valve's value, for the main view only. The menu's models keep the 3 above.
++#define VIEW_NEARZ_WORLD	7
+ //#define VIEW_FARZ	28400
+ 
+diff --git a/materialsystem/cmaterialsystem.cpp b/materialsystem/cmaterialsystem.cpp
+--- a/materialsystem/cmaterialsystem.cpp
++++ b/materialsystem/cmaterialsystem.cpp
+@@ -1751,5 +1751,7 @@ static ConVar mat_trilinear(		"mat_trilinear", "0", FCVAR_ALLOWED_IN_COMPETITIVE
+ 	static ConVar mat_forceaniso( "mat_forceaniso", "2", FCVAR_ARCHIVE ); // 0 = Bilinear, 1 = Trilinear, 2+ = Aniso
+ #elif defined ( OSX )
+-	static ConVar mat_forceaniso( "mat_forceaniso", "1", FCVAR_ARCHIVE, "Filtering level", true, 0, true, 8 ); // 0 = Bilinear, 1 = Trilinear, 2+ = Aniso
++	// Match the launcher's shader API selection. Keep the old OpenGL limit.
++	static const bool bMetalFiltering = CommandLine()->FindParm( "-metal" ) && !CommandLine()->FindParm( "-noshaderapi" );
++	static ConVar mat_forceaniso( "mat_forceaniso", "1", FCVAR_ARCHIVE, "Filtering level", true, 0, true, bMetalFiltering ? 16 : 8 );
+ #else
+ 	static ConVar mat_forceaniso( "mat_forceaniso", "1", FCVAR_ARCHIVE ); // 0 = Bilinear, 1 = Trilinear, 2+ = Aniso
+diff --git a/materialsystem/cmatnullrendercontext.cpp b/materialsystem/cmatnullrendercontext.cpp
+--- a/materialsystem/cmatnullrendercontext.cpp
++++ b/materialsystem/cmatnullrendercontext.cpp
+@@ -799,4 +799,9 @@ public:
+ 	virtual void SetFlexWeights( int nFirstWeight, int nCount, const MorphWeight_t* pWeights ) {}
+ 
++	virtual void FogRadial( bool bRadial )
++	{
++		AssertMsg( 0, "CMatNullRenderContext only provides base features, not a stub (right now)" );
++	}
++
+ 	virtual void FogMaxDensity( float flMaxDensity )
+ 	{
+diff --git a/materialsystem/cmatqueuedrendercontext.cpp b/materialsystem/cmatqueuedrendercontext.cpp
+--- a/materialsystem/cmatqueuedrendercontext.cpp
++++ b/materialsystem/cmatqueuedrendercontext.cpp
+@@ -1027,4 +1027,9 @@ void CMatQueuedRenderContext::FogEnd( float fEnd )
+ }
+ 
++void CMatQueuedRenderContext::FogRadial( bool bRadial )
++{
++	m_queue.QueueCall( m_pHardwareContext, &IMatRenderContext::FogRadial, bRadial );
++}
++
+ void CMatQueuedRenderContext::FogMaxDensity( float flMaxDensity )
+ {
+diff --git a/materialsystem/cmatqueuedrendercontext.h b/materialsystem/cmatqueuedrendercontext.h
+--- a/materialsystem/cmatqueuedrendercontext.h
++++ b/materialsystem/cmatqueuedrendercontext.h
+@@ -197,4 +197,5 @@ public:
+ 	void									GetFogDistances( float *fStart, float *fEnd, float *fFogZ );
+ 	void									FogMaxDensity( float flMaxDensity );
++	void									FogRadial( bool bRadial );
+ 
+ 	void									FogColor3f( float r, float g, float b );
+diff --git a/materialsystem/cmatrendercontext.h b/materialsystem/cmatrendercontext.h
+--- a/materialsystem/cmatrendercontext.h
++++ b/materialsystem/cmatrendercontext.h
+@@ -411,4 +411,5 @@ public:
+ 	void									FogColor3ubv( unsigned char const* rgb );
+ 	void									FogMaxDensity( float flMaxDensity );
++	void									FogRadial( bool bRadial );
+ 
+ 	MaterialFogMode_t						GetFogMode( void )													{ return g_pShaderAPI->GetSceneFogMode(); }
+@@ -667,4 +668,9 @@ inline void CMatRenderContext::FogColor3ubv( unsigned char const* rgb )
+ }
+ 
++inline void CMatRenderContext::FogRadial( bool bRadial )
++{
++	g_pShaderAPI->FogRadial( bRadial );
++}
++
+ inline void CMatRenderContext::FogMaxDensity( float flMaxDensity )
+ {
+diff --git a/materialsystem/mat_stub.cpp b/materialsystem/mat_stub.cpp
+--- a/materialsystem/mat_stub.cpp
++++ b/materialsystem/mat_stub.cpp
+@@ -1315,4 +1315,8 @@ public:
+ 	{
+ 	}
++	virtual void				FogRadial( bool bRadial )
++	{
++	}
++
+ 	virtual void				FogMaxDensity( float flMaxDensity )
+ 	{
+diff --git a/materialsystem/shaderapidx9/meshdx8.cpp b/materialsystem/shaderapidx9/meshdx8.cpp
+--- a/materialsystem/shaderapidx9/meshdx8.cpp
++++ b/materialsystem/shaderapidx9/meshdx8.cpp
+@@ -548,4 +548,12 @@ public:
+ 	bool IsDynamic() const { return true; }
+ 
++	// A static mesh takes its vertex buffer with it. If that buffer overrides ours, do not look at it again. The
++	// override mark stays, so that the next SetVertexFormat picks a new buffer.
++	void ForgetVertexBuffer( const CVertexBuffer *pVertexBuffer )
++	{
++		if ( m_pVertexBuffer == pVertexBuffer )
++			m_pVertexBuffer = NULL;
++	}
++
+ private:
+ 	// Resets buffering state
+@@ -825,4 +833,5 @@ public:
+ 	IMesh *CreateStaticMesh( VertexFormat_t vertexFormat, const char *pTextureBudgetGroup, IMaterial *pMaterial = NULL );
+ 	void DestroyStaticMesh( IMesh *pMesh );
++	void ForgetVertexBuffer( const CVertexBuffer *pVertexBuffer ) { m_DynamicMesh.ForgetVertexBuffer( pVertexBuffer ); }
+ 
+ 	// Gets at the dynamic mesh	(spoofs it though)
+@@ -2478,4 +2487,5 @@ CMeshDX8::~CMeshDX8()
+ 		if (m_pVertexBuffer)
+ 		{
++			g_MeshMgr.ForgetVertexBuffer( m_pVertexBuffer );
+ 			delete m_pVertexBuffer;
+ 		}
+diff --git a/materialsystem/shaderapidx9/shaderapidx8.cpp b/materialsystem/shaderapidx9/shaderapidx8.cpp
+--- a/materialsystem/shaderapidx9/shaderapidx8.cpp
++++ b/materialsystem/shaderapidx9/shaderapidx8.cpp
+@@ -954,4 +954,5 @@ public:
+ 	void FogEnd( float fEnd );
+ 	void FogMaxDensity( float flMaxDensity );
++	void FogRadial( bool bRadial );
+ 	void SetFogZ( float fogZ );
+ 	void GetFogDistances( float *fStart, float *fEnd, float *fFogZ );
+@@ -1668,4 +1669,5 @@ private:
+ 	float			m_VertexShaderFogParams[2];
+ 	float			m_flFogMaxDensity;
++	bool			m_bFogRadial;
+ 
+ 	// Shadow state transition table
+@@ -3489,4 +3491,5 @@ void CShaderAPIDx8::ResetRenderState( bool bFullReset )
+ 	FogEnd( 0 );
+ 	FogMaxDensity( 1.0f );
++	m_bFogRadial = false;
+ 
+ 	m_DynamicState.m_bSRGBWritesEnabled = false;
+@@ -6153,4 +6156,14 @@ void CShaderAPIDx8::SetFogZ( float fogZ )
+ }
+ 
++void CShaderAPIDx8::FogRadial( bool bRadial )
++{
++	LOCK_SHADERAPI();
++	if ( bRadial != m_bFogRadial )
++	{
++		FlushBufferedPrimitives();
++		m_bFogRadial = bRadial;
++	}
++}
++
+ void CShaderAPIDx8::FogMaxDensity( float flMaxDensity )
+ {
+@@ -8409,6 +8422,11 @@ void CShaderAPIDx8::SetAnisotropicLevel( int nAnisotropyLevel )
+ 	if ( nAnisotropyLevel > g_pHardwareConfig->Caps().m_nMaxAnisotropy || nAnisotropyLevel <= 1 )
+ 	{
++#ifdef SOURCE_METAL
++		// Raising the reported cap must leave the per-texture default at 2x.
++		nAnisotropyLevel = 2;
++#else
+ 		// Set it to 1/4 the max but between 2-8
+ 		nAnisotropyLevel = max( 2, min( 8, ( g_pHardwareConfig->Caps().m_nMaxAnisotropy / 4 ) ) );
++#endif
+ 	}
+ 
+@@ -12984,4 +13002,10 @@ void CShaderAPIDx8::SetPixelShaderFogParams( int reg, ShaderFogMode_t fogMode )
+ 			fogParams[2] = 1.0f;
+ 		}
++		else
++		{
++			// Range fog does not use the water height. The Metal shaders read here whether the fog goes by the
++			// distance from the eye (above 0) or by the depth into the screen.
++			fogParams[1] = m_bFogRadial ? 1.0f : 0.0f;
++		}
+ 	}
+ 	else
+diff --git a/materialsystem/shaderapiempty/shaderapiempty.cpp b/materialsystem/shaderapiempty/shaderapiempty.cpp
+--- a/materialsystem/shaderapiempty/shaderapiempty.cpp
++++ b/materialsystem/shaderapiempty/shaderapiempty.cpp
+@@ -566,4 +566,5 @@ public:
+ 	void SetFogZ( float fogZ );
+ 	void FogMaxDensity( float flMaxDensity );
++	void FogRadial( bool bRadial ) {}
+ 	void GetFogDistances( float *fStart, float *fEnd, float *fFogZ );
+ 	void FogColor3f( float r, float g, float b );
+diff --git a/materialsystem/stdshaders/teeth.cpp b/materialsystem/stdshaders/teeth.cpp
+--- a/materialsystem/stdshaders/teeth.cpp
++++ b/materialsystem/stdshaders/teeth.cpp
+@@ -245,5 +245,5 @@ BEGIN_VS_SHADER( Teeth_DX9, "Help for Teeth_DX9" )
+ 					if ( g_pHardwareConfig->SupportsPixelShaders_2_b() )
+ 					{
+-						Vector4D vSpecExponent;
++						Vector4D vSpecExponent( vEyePos_SpecExponent[0], vEyePos_SpecExponent[1], vEyePos_SpecExponent[2], 0.0f );
+ 						vSpecExponent[3] = params[PHONGEXPONENT]->GetFloatValue();
+ 
+@@ -279,5 +279,5 @@ BEGIN_VS_SHADER( Teeth_DX9, "Help for Teeth_DX9" )
+ 					SET_DYNAMIC_VERTEX_SHADER( teeth_bump_vs30 );
+ 
+-					Vector4D vSpecExponent;
++					Vector4D vSpecExponent( vEyePos_SpecExponent[0], vEyePos_SpecExponent[1], vEyePos_SpecExponent[2], 0.0f );
+ 					vSpecExponent[3] = params[PHONGEXPONENT]->GetFloatValue();
+ 					pShaderAPI->SetPixelShaderConstant( PSREG_EYEPOS_SPEC_EXPONENT, vSpecExponent.Base(), 1 );
+@@ -496,4 +496,9 @@ BEGIN_VS_SHADER( Teeth_DX9, "Help for Teeth_DX9" )
+ 			pShaderAPI->SetPixelShaderConstant( PSREG_FLASHLIGHT_POSITION_RIM_BOOST, vFlashlightPos, 1 );
+ 
++			pShaderAPI->SetPixelShaderFogParams( PSREG_FOG_PARAMS );
++			float vEyePos[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
++			pShaderAPI->GetWorldSpaceCameraPosition( vEyePos );
++			pShaderAPI->SetPixelShaderConstant( PSREG_EYEPOS_SPEC_EXPONENT, vEyePos, 1 );
++
+ 			if ( IsX360() )
+ 			{
+diff --git a/public/materialsystem/imaterialsystem.h b/public/materialsystem/imaterialsystem.h
+--- a/public/materialsystem/imaterialsystem.h
++++ b/public/materialsystem/imaterialsystem.h
+@@ -1498,4 +1498,5 @@ public:
+ 
+ 	virtual void				FogMaxDensity( float flMaxDensity ) = 0;
++	virtual void				FogRadial( bool bRadial ) = 0;
+ 
+ #if defined( _X360 )
+diff --git a/public/shaderapi/ishaderapi.h b/public/shaderapi/ishaderapi.h
+--- a/public/shaderapi/ishaderapi.h
++++ b/public/shaderapi/ishaderapi.h
+@@ -576,4 +576,5 @@ public:
+ 
+ 	virtual void FogMaxDensity( float flMaxDensity ) = 0;
++	virtual void FogRadial( bool bRadial ) = 0;
+ 
+ 	// Create a multi-frame texture (equivalent to calling "CreateTexture" multiple times, but more efficient)
+diff --git a/togl/linuxwin/dxabstract.cpp b/togl/linuxwin/dxabstract.cpp
+--- a/togl/linuxwin/dxabstract.cpp
++++ b/togl/linuxwin/dxabstract.cpp
+@@ -1159,5 +1159,10 @@ static void FillD3DCaps9( const GLMRendererInfoFields &glmRendererInfo, D3DCAPS9
+ 	pCaps->MaxTextureAspectRatio		=	0;		// imply no limit on AR
+ 
++#ifdef TOGL_METAL
++	// The Mac OpenGL renderer table has a hard-coded 4 here.
++	pCaps->MaxAnisotropy				=	mtl::kMaxAnisotropy;
++#else
+ 	pCaps->MaxAnisotropy				=	glmRendererInfo.m_maxAniso;
++#endif
+ 
+ 	pCaps->TextureOpCaps				=	D3DTEXOPCAPS_ADD | D3DTEXOPCAPS_MODULATE2X;	//guess

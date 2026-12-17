@@ -1,0 +1,21 @@
+diff --git a/materialsystem/stdshaders/vertexlitgeneric_dx9_helper.cpp b/materialsystem/stdshaders/vertexlitgeneric_dx9_helper.cpp
+--- a/materialsystem/stdshaders/vertexlitgeneric_dx9_helper.cpp
++++ b/materialsystem/stdshaders/vertexlitgeneric_dx9_helper.cpp
+@@ -165,4 +165,17 @@ void InitParamsVertexLitGeneric_DX9( CBaseVSShader *pShader, IMaterialVar** para
+ 	}
+ 
++	// $envmapsphere only says how to map $envmap. The hostage faces vance_facemap and cohrt set it
++	// without an $envmap, and the flag alone still turned their flashlight pass into a second,
++	// unlit draw (see DrawVertexLitGeneric_DX9_Internal), so they went dark under the flashlight.
++	// Drop the flag when the material has no $envmap. This runs while $envmap is still as the
++	// material file wrote it: the checks below remove $envmap for mat_specular 0 and for some bump
++	// setups, and a material that did have one keeps its flag and draws as before. Same test as
++	// InitVertexLitGeneric_DX9 uses to load an env map.
++	if ( bVertexLitGeneric && IS_FLAG_SET( MATERIAL_VAR_ENVMAPSPHERE ) &&
++		 !( info.m_nEnvmap != -1 && params[info.m_nEnvmap]->IsDefined() ) )
++	{
++		CLEAR_FLAGS( MATERIAL_VAR_ENVMAPSPHERE );
++	}
++
+ 	// If in decal mode, no debug override...
+ 	if (IS_FLAG_SET(MATERIAL_VAR_DECAL))

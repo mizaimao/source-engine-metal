@@ -10,6 +10,7 @@ PIN = '9f9a2053b7a449ec8389c3eeaad693aa113396ec'
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('engine', type=Path)
+parser.add_argument('--game', choices=('cstrike', 'hl2'), default='cstrike')
 args = parser.parse_args()
 engine = args.engine.resolve()
 
@@ -22,6 +23,10 @@ if git('rev-parse', 'HEAD').decode().strip() != PIN:
 if git('status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none').strip():
     raise SystemExit('Apply the patch set to a clean upstream checkout.')
 patches = sorted((root / 'patches').glob('*.patch'))
+game_patches = sorted((root / 'games' / args.game / 'patches').glob('*.patch'))
+if not patches or not game_patches:
+    raise SystemExit('Missing shared or game-specific patches')
+patches.extend(game_patches)
 with tempfile.TemporaryDirectory() as temp:
     env = dict(os.environ, GIT_INDEX_FILE=str(Path(temp) / 'index'))
     git('read-tree', 'HEAD', env=env)

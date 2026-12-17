@@ -1,0 +1,313 @@
+diff --git a/game/client/c_baseplayer.cpp b/game/client/c_baseplayer.cpp
+--- a/game/client/c_baseplayer.cpp
++++ b/game/client/c_baseplayer.cpp
+@@ -185,7 +185,10 @@ BEGIN_RECV_TABLE_NOBASE( CPlayerLocalData, DT_Local )
+ 	RecvPropInt( RECVINFO( m_skybox3d.fog.colorPrimary ) ),
+ 	RecvPropInt( RECVINFO( m_skybox3d.fog.colorSecondary ) ),
++	RecvPropInt( RECVINFO( m_skybox3d.fog.colorPrimaryHDR ) ),
++	RecvPropInt( RECVINFO( m_skybox3d.fog.colorSecondaryHDR ) ),
+ 	RecvPropFloat( RECVINFO( m_skybox3d.fog.start ) ),
+ 	RecvPropFloat( RECVINFO( m_skybox3d.fog.end ) ),
+ 	RecvPropFloat( RECVINFO( m_skybox3d.fog.maxdensity ) ),
++	RecvPropInt( RECVINFO( m_skybox3d.fog.radial ) ),
+ 
+ 	// fog data
+@@ -2693,5 +2696,6 @@ void C_BasePlayer::FogControllerChanged( bool bSnap )
+ 	if ( m_Local.m_PlayerFog.m_hCtrl )
+ 	{
+-		fogparams_t	*pFogParams = &(m_Local.m_PlayerFog.m_hCtrl->m_fog);
++		fogparams_t	fogParams = GetFogForCurrentHDR( m_Local.m_PlayerFog.m_hCtrl->m_fog );
++		fogparams_t	*pFogParams = &fogParams;
+ 
+ 		/*
+@@ -2731,5 +2735,6 @@ void C_BasePlayer::UpdateFogController( void )
+ 		if ( m_Local.m_PlayerFog.m_flTransitionTime == -1 && (m_hOldFogController == m_Local.m_PlayerFog.m_hCtrl) )
+ 		{
+-			fogparams_t	*pFogParams = &(m_Local.m_PlayerFog.m_hCtrl->m_fog);
++			fogparams_t	fogParams = GetFogForCurrentHDR( m_Local.m_PlayerFog.m_hCtrl->m_fog );
++			fogparams_t	*pFogParams = &fogParams;
+ 			if ( m_CurrentFog != *pFogParams )
+ 			{
+diff --git a/game/client/c_env_fog_controller.cpp b/game/client/c_env_fog_controller.cpp
+--- a/game/client/c_env_fog_controller.cpp
++++ b/game/client/c_env_fog_controller.cpp
+@@ -7,4 +7,5 @@
+ #include "cbase.h"
+ #include "c_env_fog_controller.h"
++#include "materialsystem/imaterialsystemhardwareconfig.h"
+ 
+ // memdbgon must be the last include file in a .cpp file!!!
+@@ -23,8 +24,11 @@ BEGIN_NETWORK_TABLE_NOBASE( CFogController, DT_FogController )
+ 	RecvPropInt( RECVINFO( m_fog.colorPrimary ) ),
+ 	RecvPropInt( RECVINFO( m_fog.colorSecondary ) ),
++	RecvPropInt( RECVINFO( m_fog.colorPrimaryHDR ) ),
++	RecvPropInt( RECVINFO( m_fog.colorSecondaryHDR ) ),
+ 	RecvPropFloat( RECVINFO( m_fog.start ) ),
+ 	RecvPropFloat( RECVINFO( m_fog.end ) ),
+ 	RecvPropFloat( RECVINFO( m_fog.farz ) ),
+ 	RecvPropFloat( RECVINFO( m_fog.maxdensity ) ),
++	RecvPropInt( RECVINFO( m_fog.radial ) ),
+ 
+ 	RecvPropInt( RECVINFO( m_fog.colorPrimaryLerpTo ) ),
+@@ -44,3 +48,33 @@ C_FogController::C_FogController()
+ 	m_fog.enable = false;
+ 	m_fog.maxdensity = 1.0f;
++	m_fog.radial = false;
++}
++
++static bool IsSameColor( const color32 &a, const color32 &b )
++{
++	return a.r == b.r && a.g == b.g && a.b == b.b;
++}
++
++//-----------------------------------------------------------------------------
++// Purpose: Pick the fog colors for HDR or for normal range. A map without HDR
++// colors has black or nothing in them.
++//-----------------------------------------------------------------------------
++fogparams_t GetFogForCurrentHDR( const fogparams_t &fog )
++{
++	fogparams_t result;
++	result = fog;
++
++	color32 primary = fog.colorPrimaryHDR.Get();
++	color32 secondary = fog.colorSecondaryHDR.Get();
++	if ( g_pMaterialSystemHardwareConfig->GetHDRType() == HDR_TYPE_NONE || ( !primary.r && !primary.g && !primary.b ) )
++		return result;
++
++	// A transition that leaves the color alone ends on the color it starts from.
++	if ( IsSameColor( fog.colorPrimaryLerpTo.Get(), fog.colorPrimary.Get() ) )
++		result.colorPrimaryLerpTo = primary;
++	if ( IsSameColor( fog.colorSecondaryLerpTo.Get(), fog.colorSecondary.Get() ) )
++		result.colorSecondaryLerpTo = secondary;
++	result.colorPrimary = primary;
++	result.colorSecondary = secondary;
++	return result;
+ }
+diff --git a/game/client/c_env_fog_controller.h b/game/client/c_env_fog_controller.h
+--- a/game/client/c_env_fog_controller.h
++++ b/game/client/c_env_fog_controller.h
+@@ -30,4 +30,7 @@ public:
+ };
+ 
++// A copy of the fog with the map's HDR colors in place of the normal ones, if HDR is on and the map has them.
++fogparams_t GetFogForCurrentHDR( const fogparams_t &fog );
++
+ 
+ #endif // C_ENV_FOG_CONTROLLER_H
+\ No newline at end of file
+diff --git a/game/server/SkyCamera.cpp b/game/server/SkyCamera.cpp
+--- a/game/server/SkyCamera.cpp
++++ b/game/server/SkyCamera.cpp
+@@ -53,7 +53,10 @@ BEGIN_DATADESC( CSkyCamera )
+ 	DEFINE_KEYFIELD( m_skyboxData.fog.colorPrimary,		FIELD_COLOR32, "fogcolor" ),
+ 	DEFINE_KEYFIELD( m_skyboxData.fog.colorSecondary,	FIELD_COLOR32, "fogcolor2" ),
++	DEFINE_KEYFIELD( m_skyboxData.fog.colorPrimaryHDR,	FIELD_COLOR32, "fogcolor_hdr" ),
++	DEFINE_KEYFIELD( m_skyboxData.fog.colorSecondaryHDR,	FIELD_COLOR32, "fogcolor2_hdr" ),
+ 	DEFINE_KEYFIELD( m_skyboxData.fog.start,			FIELD_FLOAT, "fogstart" ),
+ 	DEFINE_KEYFIELD( m_skyboxData.fog.end,				FIELD_FLOAT, "fogend" ),
+ 	DEFINE_KEYFIELD( m_skyboxData.fog.maxdensity,		FIELD_FLOAT, "fogmaxdensity" ),
++	DEFINE_KEYFIELD( m_skyboxData.fog.radial,			FIELD_BOOLEAN, "fogradial" ),
+ 
+ END_DATADESC()
+@@ -94,4 +97,5 @@ CSkyCamera::CSkyCamera()
+ 	g_SkyList.Insert( this );
+ 	m_skyboxData.fog.maxdensity = 1.0f;
++	m_skyboxData.fog.radial = false;
+ }
+ 
+diff --git a/game/server/fogcontroller.cpp b/game/server/fogcontroller.cpp
+--- a/game/server/fogcontroller.cpp
++++ b/game/server/fogcontroller.cpp
+@@ -38,6 +38,8 @@ BEGIN_DATADESC( CFogController )
+ 	DEFINE_INPUTFUNC( FIELD_COLOR32,	"SetColor",		InputSetColor ),
+ 	DEFINE_INPUTFUNC( FIELD_COLOR32,	"SetColorSecondary",	InputSetColorSecondary ),
++	DEFINE_INPUTFUNC( FIELD_COLOR32,	"SetColorHDR",	InputSetColorHDR ),
+ 	DEFINE_INPUTFUNC( FIELD_INTEGER,	"SetFarZ",		InputSetFarZ ),
+ 	DEFINE_INPUTFUNC( FIELD_STRING,		"SetAngles",	InputSetAngles ),
++	DEFINE_INPUTFUNC( FIELD_BOOLEAN,	"SetRadial",	InputSetRadial ),
+ 
+ 	DEFINE_INPUTFUNC( FIELD_COLOR32,	"SetColorLerpTo",		InputSetColorLerpTo ),
+@@ -53,4 +55,6 @@ BEGIN_DATADESC( CFogController )
+ 	DEFINE_KEYFIELD( m_fog.colorPrimary,	FIELD_COLOR32,	"fogcolor" ),
+ 	DEFINE_KEYFIELD( m_fog.colorSecondary,	FIELD_COLOR32,	"fogcolor2" ),
++	DEFINE_KEYFIELD( m_fog.colorPrimaryHDR,	FIELD_COLOR32,	"fogcolor_hdr" ),
++	DEFINE_KEYFIELD( m_fog.colorSecondaryHDR,	FIELD_COLOR32,	"fogcolor2_hdr" ),
+ 	DEFINE_KEYFIELD( m_fog.dirPrimary,		FIELD_VECTOR,	"fogdir" ),
+ 	DEFINE_KEYFIELD( m_fog.enable,			FIELD_BOOLEAN,	"fogenable" ),
+@@ -59,4 +63,5 @@ BEGIN_DATADESC( CFogController )
+ 	DEFINE_KEYFIELD( m_fog.end,				FIELD_FLOAT,	"fogend" ),
+ 	DEFINE_KEYFIELD( m_fog.maxdensity,		FIELD_FLOAT,	"fogmaxdensity" ),
++	DEFINE_KEYFIELD( m_fog.radial,			FIELD_BOOLEAN,	"fogradial" ),
+ 	DEFINE_KEYFIELD( m_fog.farz,			FIELD_FLOAT,	"farz" ),
+ 	DEFINE_KEYFIELD( m_fog.duration,		FIELD_FLOAT,	"foglerptime" ),
+@@ -81,7 +86,10 @@ IMPLEMENT_SERVERCLASS_ST_NOBASE( CFogController, DT_FogController )
+ 	SendPropInt( SENDINFO_STRUCTELEM( m_fog.colorPrimary ), 32, SPROP_UNSIGNED ),
+ 	SendPropInt( SENDINFO_STRUCTELEM( m_fog.colorSecondary ), 32, SPROP_UNSIGNED ),
++	SendPropInt( SENDINFO_STRUCTELEM( m_fog.colorPrimaryHDR ), 32, SPROP_UNSIGNED ),
++	SendPropInt( SENDINFO_STRUCTELEM( m_fog.colorSecondaryHDR ), 32, SPROP_UNSIGNED ),
+ 	SendPropFloat( SENDINFO_STRUCTELEM( m_fog.start ), 0, SPROP_NOSCALE ),
+ 	SendPropFloat( SENDINFO_STRUCTELEM( m_fog.end ), 0, SPROP_NOSCALE ),
+ 	SendPropFloat( SENDINFO_STRUCTELEM( m_fog.maxdensity ), 0, SPROP_NOSCALE ),
++	SendPropInt( SENDINFO_STRUCTELEM( m_fog.radial ), 1, SPROP_UNSIGNED ),
+ 	SendPropFloat( SENDINFO_STRUCTELEM( m_fog.farz ), 0, SPROP_NOSCALE ),
+ 
+@@ -99,4 +107,5 @@ CFogController::CFogController()
+ 	m_fog.enable = false;
+ 	m_fog.maxdensity = 1.0f;
++	m_fog.radial = false;
+ }
+ 
+@@ -200,4 +209,13 @@ void CFogController::InputSetColorSecondary(inputdata_t &inputdata)
+ }
+ 
++//------------------------------------------------------------------------------
++// Purpose: Input handler for setting the primary fog color used with HDR. The
++// normal color is a value of its own: d2_coast_09 moves both, to different ends.
++//------------------------------------------------------------------------------
++void CFogController::InputSetColorHDR(inputdata_t &inputdata)
++{
++	m_fog.colorPrimaryHDR = inputdata.value.Color32();
++}
++
+ void CFogController::InputSetFarZ(inputdata_t &inputdata)
+ {
+@@ -225,4 +243,10 @@ void CFogController::InputSetAngles( inputdata_t &inputdata )
+ 
+ 
++void CFogController::InputSetRadial( inputdata_t &inputdata )
++{
++	m_fog.radial = inputdata.value.Bool();
++}
++
++
+ //-----------------------------------------------------------------------------
+ // Purpose: Draw any debug text overlays
+diff --git a/game/server/fogcontroller.h b/game/server/fogcontroller.h
+--- a/game/server/fogcontroller.h
++++ b/game/server/fogcontroller.h
+@@ -44,6 +44,8 @@ public:
+ 	void InputSetColor(inputdata_t &data);
+ 	void InputSetColorSecondary(inputdata_t &data);
++	void InputSetColorHDR(inputdata_t &data);
+ 	void InputSetFarZ( inputdata_t &data );
+ 	void InputSetAngles( inputdata_t &inputdata );
++	void InputSetRadial( inputdata_t &inputdata );
+ 	void InputSetMaxDensity( inputdata_t &inputdata );
+ 
+diff --git a/game/server/playerlocaldata.cpp b/game/server/playerlocaldata.cpp
+--- a/game/server/playerlocaldata.cpp
++++ b/game/server/playerlocaldata.cpp
+@@ -66,7 +66,10 @@ BEGIN_SEND_TABLE_NOBASE( CPlayerLocalData, DT_Local )
+ 	SendPropInt( SENDINFO_STRUCTELEM( m_skybox3d.fog.colorPrimary ), 32, SPROP_UNSIGNED ),
+ 	SendPropInt( SENDINFO_STRUCTELEM( m_skybox3d.fog.colorSecondary ), 32, SPROP_UNSIGNED ),
++	SendPropInt( SENDINFO_STRUCTELEM( m_skybox3d.fog.colorPrimaryHDR ), 32, SPROP_UNSIGNED ),
++	SendPropInt( SENDINFO_STRUCTELEM( m_skybox3d.fog.colorSecondaryHDR ), 32, SPROP_UNSIGNED ),
+ 	SendPropFloat( SENDINFO_STRUCTELEM( m_skybox3d.fog.start ), 0, SPROP_NOSCALE ),
+ 	SendPropFloat( SENDINFO_STRUCTELEM( m_skybox3d.fog.end ), 0, SPROP_NOSCALE ),
+ 	SendPropFloat( SENDINFO_STRUCTELEM( m_skybox3d.fog.maxdensity ), 0, SPROP_NOSCALE ),
++	SendPropInt( SENDINFO_STRUCTELEM( m_skybox3d.fog.radial ), 1, SPROP_UNSIGNED ),
+ 
+ 	SendPropEHandle( SENDINFO_STRUCTELEM( m_PlayerFog.m_hCtrl ) ),
+@@ -108,6 +111,9 @@ BEGIN_SIMPLE_DATADESC( fogparams_t )
+ 	DEFINE_FIELD( farz, FIELD_FLOAT ),
+ 	DEFINE_FIELD( maxdensity, FIELD_FLOAT ),
++	DEFINE_FIELD( radial, FIELD_BOOLEAN ),
+ 	DEFINE_FIELD( colorPrimaryLerpTo, FIELD_COLOR32 ),
+ 	DEFINE_FIELD( colorSecondaryLerpTo, FIELD_COLOR32 ),
++	DEFINE_FIELD( colorPrimaryHDR, FIELD_COLOR32 ),
++	DEFINE_FIELD( colorSecondaryHDR, FIELD_COLOR32 ),
+ 	DEFINE_FIELD( startLerpTo, FIELD_FLOAT ),
+ 	DEFINE_FIELD( endLerpTo, FIELD_FLOAT ),
+diff --git a/game/shared/baseplayer_shared.cpp b/game/shared/baseplayer_shared.cpp
+--- a/game/shared/baseplayer_shared.cpp
++++ b/game/shared/baseplayer_shared.cpp
+@@ -2072,6 +2072,9 @@ bool fogparams_t::operator !=( const fogparams_t& other ) const
+ 		this->farz != other.farz ||
+ 		this->maxdensity != other.maxdensity ||
++		this->radial != other.radial ||
+ 		this->colorPrimaryLerpTo.Get() != other.colorPrimaryLerpTo.Get() ||
+ 		this->colorSecondaryLerpTo.Get() != other.colorSecondaryLerpTo.Get() ||
++		this->colorPrimaryHDR.Get() != other.colorPrimaryHDR.Get() ||
++		this->colorSecondaryHDR.Get() != other.colorSecondaryHDR.Get() ||
+ 		this->startLerpTo != other.startLerpTo ||
+ 		this->endLerpTo != other.endLerpTo ||
+diff --git a/game/shared/playernet_vars.h b/game/shared/playernet_vars.h
+--- a/game/shared/playernet_vars.h
++++ b/game/shared/playernet_vars.h
+@@ -34,4 +34,6 @@ struct fogparams_t
+ 	CNetworkColor32( colorPrimaryLerpTo );
+ 	CNetworkColor32( colorSecondaryLerpTo );
++	CNetworkColor32( colorPrimaryHDR );		// for HDR; black means the map has none
++	CNetworkColor32( colorSecondaryHDR );
+ 	CNetworkVar( float, start );
+ 	CNetworkVar( float, end );
+@@ -45,4 +47,5 @@ struct fogparams_t
+ 	CNetworkVar( bool, enable );
+ 	CNetworkVar( bool, blend );
++	CNetworkVar( bool, radial );				// distance from the eye instead of depth into the screen
+ };
+ 
+diff --git a/materialsystem/stdshaders/commandbuilder.h b/materialsystem/stdshaders/commandbuilder.h
+--- a/materialsystem/stdshaders/commandbuilder.h
++++ b/materialsystem/stdshaders/commandbuilder.h
+@@ -22,4 +22,5 @@
+ 
+ extern ConVar	my_mat_fullbright;
++float ReflectionStrength(); // lightmappedgeneric_dx9_helper.cpp
+ 
+ template<int N> class CFixedCommandStorageBuffer
+@@ -274,5 +275,7 @@ public:
+ 		if( g_pConfig->bShowSpecular && my_mat_fullbright.GetInt() != 2 )
+ 		{
+-			SetPixelShaderConstant( pixelReg, Param( tintVar)->GetVecValue() );
++			const float *pTint = Param( tintVar)->GetVecValue();
++			float flScale = ReflectionStrength();
++			SetPixelShaderConstant4( pixelReg, pTint[0] * flScale, pTint[1] * flScale, pTint[2] * flScale, pTint[3] );
+ 		}
+ 		else
+@@ -289,4 +292,8 @@ public:
+ 			color[3] = flAlphaValue;
+ 			Param( tintVar)->GetLinearVecValue( color, 3 );
++			float flScale = ReflectionStrength();
++			color[0] *= flScale;
++			color[1] *= flScale;
++			color[2] *= flScale;
+ 			SetPixelShaderConstant( pixelReg, color );
+ 		}
+diff --git a/materialsystem/stdshaders/lightmappedgeneric_dx9_helper.cpp b/materialsystem/stdshaders/lightmappedgeneric_dx9_helper.cpp
+--- a/materialsystem/stdshaders/lightmappedgeneric_dx9_helper.cpp
++++ b/materialsystem/stdshaders/lightmappedgeneric_dx9_helper.cpp
+@@ -21,4 +21,11 @@ ConVar mat_disable_fancy_blending( "mat_disable_fancy_blending", "0" );
+ ConVar mat_fullbright( "mat_fullbright","0", FCVAR_CHEAT );
+ ConVar my_mat_fullbright( "mat_fullbright","0", FCVAR_CHEAT );
++// Valve's Half-Life 2 sets this in hl2/cfg/modsettings.cfg.
++ConVar mat_specular_scalar( "mat_specular_scalar", "1", 0, "Strength of the environment map reflections on world surfaces and models, -1: as the materials say" );
++float ReflectionStrength()
++{
++	float flScale = mat_specular_scalar.GetFloat();
++	return flScale < 0.0f ? 1.0f : flScale; // modsettings_default.cfg has -1
++}
+ extern ConVar r_flashlight_version2;
+ 
+@@ -34,4 +41,5 @@ public:
+ 	bool m_bFullyOpaque;
+ 	bool m_bFullyOpaqueWithoutAlphaTest;
++	float m_flReflectionStrength; // the value the kept commands were made with
+ 
+ 	void ResetStaticCmds( void )
+@@ -46,4 +54,5 @@ public:
+ 	CLightmappedGeneric_DX9_Context( void )
+ 	{
++		m_flReflectionStrength = ReflectionStrength();
+ 		m_pStaticCmds = NULL;
+ 	}
+@@ -285,4 +294,9 @@ void DrawLightmappedGeneric_DX9_Internal(CBaseVSShader *pShader, IMaterialVar**
+ {
+ 	CLightmappedGeneric_DX9_Context *pContextData = reinterpret_cast< CLightmappedGeneric_DX9_Context *> ( *pContextDataPtr );
++	if ( pContextData && pContextData->m_flReflectionStrength != ReflectionStrength() )
++	{
++		pContextData->m_flReflectionStrength = ReflectionStrength();
++		pContextData->m_bMaterialVarsChanged = true;
++	}
+ 	if ( pShaderShadow || ( ! pContextData ) || pContextData->m_bMaterialVarsChanged  || hasFlashlight )
+ 	{

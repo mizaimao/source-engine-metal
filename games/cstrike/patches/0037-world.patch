@@ -1,0 +1,112 @@
+diff --git a/game/client/view.cpp b/game/client/view.cpp
+--- a/game/client/view.cpp
++++ b/game/client/view.cpp
+@@ -609,5 +609,5 @@ static QAngle s_DbgSetupAngles;
+ float CViewRender::GetZNear()
+ {
+-	return VIEW_NEARZ;
++	return VIEW_NEARZ_WORLD;
+ }
+ 
+@@ -725,4 +725,8 @@ void CViewRender::SetUpViews()
+ 	ToolFramework_SetupEngineView( view.origin, view.angles, view.fov );
+ 
++	// In a view wider than 90, Valve's own limit, 7 cuts into a wall the player stands at. A near cut set by a vehicle stays.
++	if ( view.zNear == VIEW_NEARZ_WORLD && view.fov > 90.0f )
++		view.zNear = VIEW_NEARZ;
++
+ 	if ( engine->IsPlayingDemo() )
+ 	{
+diff --git a/game/client/viewrender.cpp b/game/client/viewrender.cpp
+--- a/game/client/viewrender.cpp
++++ b/game/client/viewrender.cpp
+@@ -140,4 +140,5 @@ static ConVar fog_colorskybox( "fog_colorskybox", "-1 -1 -1", FCVAR_CHEAT );
+ static ConVar fog_enableskybox( "fog_enableskybox", "1", FCVAR_CHEAT );
+ static ConVar fog_maxdensity( "fog_maxdensity", "-1", FCVAR_CHEAT );
++static ConVar fog_radial( "fog_radial", "-1", FCVAR_CHEAT, "Fog by distance from the eye: 1 on, 0 off (depth into the screen), -1 on in Valve's own maps, as in their build" );
+ 
+ 
+@@ -1609,4 +1610,50 @@ static bool GetFogEnable( fogparams_t *pFogParams )
+ 
+ 
++// Valve's Counter-Strike: Source measures fog by the distance from the eye in its own maps and by the depth into the
++// screen in all others. Their published server code (fogcontroller.cpp, SkyCamera.cpp) forces it for official maps. The
++// game goes by the map's name: in their Windows build de_inferno gets the old fog when it is renamed or in a subfolder
++// of maps (December 2026).
++// The map name is used here too, so that recordings, which do not carry the setting, look the same as the live game.
++static bool GetFogRadial()
++{
++#if defined( OSX ) && defined( CSTRIKE_DLL )
++	// The launcher selects the matching shader interface once, before Metal starts.
++	// A preference saved in Video Options must not change this session's constants.
++	static const char *const mode = getenv( "CSS_METAL_FOG" );
++	static const bool classic = mode && !Q_strcmp( mode, "classic" );
++	if ( classic )
++		return false;
++#endif
++	if ( fog_radial.GetInt() != -1 )
++		return fog_radial.GetBool();
++
++#if defined( CSTRIKE_DLL )
++	static const char *const s_pOfficialMaps[] =
++	{
++		"cs_assault", "cs_compound", "cs_havana", "cs_italy", "cs_militia", "cs_office",
++		"de_aztec", "de_cbble", "de_chateau", "de_dust", "de_dust2", "de_inferno",
++		"de_nuke", "de_piranesi", "de_port", "de_prodigy", "de_tides", "de_train",
++	};
++	static char s_szLevel[MAX_PATH];
++	static bool s_bOfficial = false;
++
++	const char *pLevel = engine->GetLevelName();
++	if ( Q_strcmp( pLevel, s_szLevel ) )
++	{
++		Q_strncpy( s_szLevel, pLevel, sizeof( s_szLevel ) );
++		s_bOfficial = false;
++		for ( int i = 0; i < ARRAYSIZE( s_pOfficialMaps ); i++ )
++		{
++			char szOfficial[MAX_PATH];
++			Q_snprintf( szOfficial, sizeof( szOfficial ), "maps/%s.bsp", s_pOfficialMaps[i] );
++			s_bOfficial = s_bOfficial || !Q_stricmp( pLevel, szOfficial );
++		}
++	}
++	return s_bOfficial;
++#else
++	return false;
++#endif
++}
++
+ static float GetFogMaxDensity( fogparams_t *pFogParams )
+ {
+@@ -4572,4 +4619,5 @@ void CRendering3dView::EnableWorldFog( void )
+ 		pRenderContext->FogEnd( GetFogEnd( pFogParams ) );
+ 		pRenderContext->FogMaxDensity( GetFogMaxDensity( pFogParams ) );
++		pRenderContext->FogRadial( GetFogRadial() );
+ 	}
+ 	else
+@@ -4679,4 +4727,5 @@ void CSkyboxView::Enable3dSkyboxFog( void )
+ 		pRenderContext->FogEnd( GetSkyboxFogEnd() * scale );
+ 		pRenderContext->FogMaxDensity( GetSkyboxFogMaxDensity() );
++		pRenderContext->FogRadial( GetFogRadial() );
+ 	}
+ 	else
+diff --git a/materialsystem/stdshaders/sprite_dx9.cpp b/materialsystem/stdshaders/sprite_dx9.cpp
+--- a/materialsystem/stdshaders/sprite_dx9.cpp
++++ b/materialsystem/stdshaders/sprite_dx9.cpp
+@@ -124,6 +124,7 @@ BEGIN_VS_SHADER( Sprite_DX9,
+ 		pShaderShadow->EnableSRGBRead( SHADER_SAMPLER0, bSRGB );
+ 
+-		// Only enabling this on OSX() - it causes GL mode's light glow sprites to be much darker vs. D3D9 under Linux/Win GL.
+-		bool bSRGBOutputAdapter = ( IsOSX() && !g_pHardwareConfig->FakeSRGBWrite() ) && !bSRGB;
++		// Valve's Mac build wrote $nosrgb sprites (the default for this shader) through the sRGB curve and undid the
++		// curve in the shader, so they were blended on linear values. The Windows build blends them as stored, as here.
++		bool bSRGBOutputAdapter = false;
+ 
+ 		unsigned int flags = VERTEX_POSITION;
+@@ -160,6 +161,5 @@ BEGIN_VS_SHADER( Sprite_DX9,
+ 		}
+ 
+-		// OSX always has to sRGB write (don't do this on Linux/Win GL - it causes glow sprites to be way too dark)
+-		s_pShaderShadow->EnableSRGBWrite( bSRGB || ( IsOSX() && !g_pHardwareConfig->FakeSRGBWrite() ) );
++		s_pShaderShadow->EnableSRGBWrite( bSRGB );
+ 	}
+ 

@@ -139,9 +139,15 @@ static void StatsLine(const char *format, ...) {
 }
 
 // When the frames reached the screen, from the drawables' presented handlers (another thread).
+// Never deleted: these handlers and the blocks queued for the main thread can run after Shutdown, State is gone then.
 struct ScreenTimes {
     std::condition_variable returned;
     std::mutex lock;
+    std::atomic<int> drawablesWaiting{0}; // handed to the screen, not shown yet
+    // Main thread only:
+    bool closed = false;             // Shutdown has run: State is gone, start nothing new
+    CVDisplayLinkRef link = nullptr; // the screen's refreshes, for pacing without vsync
+    uint32_t linkDisplay = 0;
     double refresh = 1.0 / 60; // seconds per refresh of the window's screen
     // the panel's own pixels per point of the screen's current mode (0: not known yet). In a scaled mode (macOS's
     // "looks like" sizes) the desktop is drawn bigger than the panel and shrunk: 3420x2224 for a 2560x1664 panel,
@@ -404,7 +410,6 @@ struct State {
     std::atomic<bool> slotRun{false};
     std::thread slotThread;
     unsigned presented = 0, shown = 0;
-    std::atomic<int> drawablesWaiting{0}; // handed to the screen, not shown yet
     id<CAMetalDrawable> ahead = nil;       // with vsync and mat_metal_ahead: the next frame's, taken after a present
     double lastShown = 0;                  // CACurrentMediaTime of the last present
     double lastPresent = 0, presentGap = 0; // the last Present, and the average time between them
@@ -412,8 +417,6 @@ struct State {
     // mat_metal_stats: kept for the handlers, which can run after the device is gone
     ScreenTimes *screen = new ScreenTimes;
     int linkWanted = -1;             // whether the display link was last asked for
-    CVDisplayLinkRef link = nullptr; // the screen's refreshes, for pacing without vsync
-    uint32_t linkDisplay = 0;
     double lastReport = 0;
     unsigned reportFrames = 0, reportShown = 0;
     unsigned compiles = 0, links = 0; // shader files compiled, pipelines made, since the last report
@@ -639,15 +642,15 @@ void finishDirect(bool preserve) {
 
 void beginDirect(Texture *back) {
     if (s->directEligible && discardSwap.load() && !s->directDrawable && s->layer &&
-        s->drawablesWaiting.load() >= 2) {
+        s->screen->drawablesWaiting.load() >= 2) {
         // Allow a nearly complete presentation to free a slot before falling
         // back to the offscreen path. Always recheck the count below.
         std::unique_lock<std::mutex> hold(s->screen->lock);
         s->screen->returned.wait_for(hold, std::chrono::microseconds(150),
-                                     [] { return s->drawablesWaiting.load() < 2; });
+                                     [] { return s->screen->drawablesWaiting.load() < 2; });
     }
     if (!s->directEligible || !discardSwap.load() || s->directDrawable || !s->layer ||
-        s->drawablesWaiting.load() >= 2 || s->layer.drawableSize.width != back->desc.width ||
+        s->screen->drawablesWaiting.load() >= 2 || s->layer.drawableSize.width != back->desc.width ||
         s->layer.drawableSize.height != back->desc.height)
         return;
     id<CAMetalDrawable> drawable = [s->layer nextDrawable];
@@ -927,7 +930,7 @@ id<MTLSamplerState> samplerState(const SamplerState &st) {
     d.magFilter = st.magFilter >= 2 ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
     d.mipFilter = st.mipFilter == 0 ? MTLSamplerMipFilterNotMipmapped
                   : st.mipFilter == 1 ? MTLSamplerMipFilterNearest : MTLSamplerMipFilterLinear;
-    d.maxAnisotropy = std::max(1u, std::min(16u, st.maxAnisotropy));
+    d.maxAnisotropy = std::max(1u, std::min(kMaxAnisotropy, st.maxAnisotropy));
     d.lodMinClamp = st.minLod;
     if (@available(macOS 26.0, *))
         d.lodBias = st.lodBias;
@@ -1711,6 +1714,7 @@ bool Init() {
 }
 
 static void stopSlots();
+static void stopDisplayLink(ScreenTimes *screen);
 
 void Shutdown() {
     if (!s)
@@ -1726,7 +1730,11 @@ void Shutdown() {
     [s->exposureResults release];
     if (s->view) {
         ToGLMetalView *view = s->view;
+        ScreenTimes *screen = s->screen;
         void (^remove)(void) = ^{
+          // SDL runs the main thread's queue once more while it quits: what is still queued finds this set
+          screen->closed = true;
+          stopDisplayLink(screen);
           [view removeFromSuperview];
           [view release];
         };
@@ -1735,7 +1743,8 @@ void Shutdown() {
         else
             dispatch_sync(dispatch_get_main_queue(), remove);
     }
-    delete s;
+    // Not deleted: the completed handlers of frames already sent to the GPU write to it, and they can come later.
+    // The process is ending, or a new device gets a State of its own.
     s = nullptr;
 }
 
@@ -2533,7 +2542,7 @@ bool DrawIndexed(const Draw &draw) {
                 if (s->activeQuery >= 0 && s->visibilityOn)
                     [e setVisibilityResultMode:MTLVisibilityResultModeCounting offset:s->activeQuery * 8];
                 else
-                    [e setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+                    [e setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:s->picks.back().slot * 8];
                 [e setRenderPipelineState:pipeline.state];
                 encodeFixed(st);
             }
@@ -2592,6 +2601,19 @@ void Clear(bool color, const float rgba[4], bool depth, float z, bool stencil, u
         whole = {};
         if (!rect && clearByLoad.GetBool()) {
             whole = {true, color, depth, stencil, false, {rgba[0], rgba[1], rgba[2], rgba[3]}, z, value};
+        }
+        // The scene's own clear (gl_clear): black, with depth and stencil, on the target the scene is drawn to. The engine turns
+        // sRGB writing off for it, and a pass opened like that made the draws of the scene write sRGB in their shaders,
+        // 0.2 ms per frame. Open it in the format those draws want. Black has the same bytes in both.
+        if (whole.wanted && color && depth && stencil && !rgba[0] && !rgba[1] && !rgba[2] && z == 1.f && convertSrgb.GetBool() &&
+            !s->wanted.srgb && fullHudSurface(s->wanted)) {
+            const Texture *scene = s->wanted.color[0].texture;
+            if (scene != s->directOutput && scene->srgb == MTLPixelFormatBGRA8Unorm_sRGB && scene->desc.label &&
+                !strcasecmp(scene->desc.label, "InternalRT0") &&
+                (!s->render || memcmp(&s->wanted, &s->encoding, sizeof(Targets)))) {
+                s->wanted.srgb = s->targetsChanged = true;
+                s->passBy = "the scene's black clear";
+            }
         }
         const bool begun = beginPass();
         const bool byLoad = whole.cleared;
@@ -2874,22 +2896,31 @@ static size_t panelPixelWidth(uint32_t display) {
 }
 
 // Starts the display link on the window's screen (again when the window moved to another screen), or stops it.
+static void stopDisplayLink(ScreenTimes *screen) {
+    if (!screen->link)
+        return;
+    CVDisplayLinkStop(screen->link);
+    CVDisplayLinkRelease(screen->link);
+    screen->link = nullptr;
+    std::lock_guard<std::mutex> hold(screen->lock);
+    screen->linkVblank = 0;
+}
+
 static void updateDisplayLink(NSView *view, bool want) {
     if (!view)
         return;
+    ScreenTimes *screen = s->screen;
     dispatch_async(dispatch_get_main_queue(), ^{
+      if (screen->closed)
+          return;
       const uint32_t display = [view.window.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
-      if (s->link && (!want || display != s->linkDisplay)) {
-          CVDisplayLinkStop(s->link);
-          CVDisplayLinkRelease(s->link);
-          s->link = nullptr;
-          std::lock_guard<std::mutex> hold(s->screen->lock);
-          s->screen->linkVblank = 0;
-      }
-      if (want && !s->link && display && CVDisplayLinkCreateWithCGDisplay(display, &s->link) == kCVReturnSuccess) {
-          s->linkDisplay = display;
-          CVDisplayLinkSetOutputCallback(s->link, displayLinkTick, s->screen);
-          CVDisplayLinkStart(s->link);
+      if (!want || display != screen->linkDisplay)
+          stopDisplayLink(screen);
+      if (want && !screen->link && display &&
+          CVDisplayLinkCreateWithCGDisplay(display, &screen->link) == kCVReturnSuccess) {
+          screen->linkDisplay = display;
+          CVDisplayLinkSetOutputCallback(screen->link, displayLinkTick, screen);
+          CVDisplayLinkStart(screen->link);
       }
     });
 }
@@ -2906,7 +2937,10 @@ bool presentSurface(Texture *back, int dw, int dh) {
             // A view of its own above the window's Metal view, which is hidden meanwhile: the window server then
             // composites one layer, not ours over the last drawable.
             ToGLMetalView *metal = s->view;
+            ScreenTimes *screen = s->screen;
             dispatch_async(dispatch_get_main_queue(), ^{
+              if (screen->closed)
+                  return;
               NSView *host = metal.superview;
               ToGLMetalView *view = [[ToGLMetalView alloc] initWithFrame:host.bounds];
               view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -3464,18 +3498,17 @@ void Present(Texture *back, void *window, bool vsync) {
                     [s->ahead release];
                 s->ahead = nil;
             }
-            if (!drawable && !surfaceMode && !slotMode && (vsync || (!faster && !dropCapped.GetBool()) || s->drawablesWaiting.load() < 2 ||
+            if (!drawable && !surfaceMode && !slotMode && (vsync || (!faster && !dropCapped.GetBool()) || s->screen->drawablesWaiting.load() < 2 ||
                               now - s->lastShown > 0.05))
                 drawable = [s->layer nextDrawable];
             if (drawable) {
                 s->lastShown = now;
                 ++s->shown;
-                std::atomic<int> *waiting = &s->drawablesWaiting;
                 ScreenTimes *screen = s->screen;
-                waiting->fetch_add(1);
+                screen->drawablesWaiting.fetch_add(1);
                 const double handedOver = CACurrentMediaTime();
                 [drawable addPresentedHandler:^(id<MTLDrawable> shownDrawable) {
-                  waiting->fetch_sub(1);
+                  screen->drawablesWaiting.fetch_sub(1);
                   screen->returned.notify_one();
                   const double t = shownDrawable.presentedTime;
                   std::lock_guard<std::mutex> hold(screen->lock);
@@ -3892,8 +3925,10 @@ void EndQuery(int slot) {
     exposureRegion = {};
     if (slot < 0)
         return;
+    // Off at the query's own place: in a pass that counts, "off at 0" makes the GPU clear slot 0, also when
+    // an earlier pass has counted there (the glow of a lamp went out every fourth frame).
     if (s->render && s->visibilityOn)
-        [s->render setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+        [s->render setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:slot * 8];
     s->visibilityOn = false;
     s->activeQuery = -1;
     s->slotSerial[slot] = s->serial;

@@ -1,12 +1,19 @@
 # source-engine-metal
 
-This is an experimental personal project to test whether a native Metal backend can reduce GPU time and power in Counter-Strike: Source on Apple silicon Macs. It builds on [nillerusr/source-engine](https://github.com/nillerusr/source-engine).
+An experimental Metal backend for [nillerusr/source-engine](https://github.com/nillerusr/source-engine) on Apple silicon. The build has separate targets for **Counter-Strike: Source** and **Half-Life 2**. You supply the game content. See [Build and run](#building) and [the graphics controls and checks](games/README.md).
+
+| Game | What this update adds | Shader variants | Pipelines |
+|---|---|---:|---:|
+| Counter-Strike: Source | Two fog modes, corrected lighting and a revised Advanced Video menu | 2,130 per mode | 1,680 per mode |
+| Half-Life 2 | A separate experimental target with HDR fog, reflections, FOV controls and its own shader set | 6,397 | 8,336 |
+
+Both targets support filtering up to 16×, optional Valve AA or FXAA, bloom and a 60 or 120 FPS cap. The default is 120 FPS with AA and motion blur off. The performance figures below are from **earlier CS:S builds**. They do not measure the new settings or Half-Life 2.
 
 I share this work as is and may occasionally push updates for my own use. Issues and pull requests are closed. I grant no additional licence or rights beyond the applicable upstream terms. This project is for noncommercial use. The existing terms for third-party files are listed under **Licence**.
 
 [Renderer experiments and results](measurements/README.md) · [Early tests](measurements/history.md) · [100 follow-up trials](measurements/trials.md)
 
-**E162 is the current renderer.** It draws the round-end avatar glow
+**E162** drew the round-end avatar glow
 and MVP star with fewer full-screen buffer operations. On the M5 Air
 the ten seconds containing the card used **0.84 W less** than E91.
 The saving depends on how often the card appears.
@@ -49,6 +56,8 @@ never an issue on my actively cooled M1 Max.
 | [Metal E91](measurements/README.md#what-changed-in-e91) | The engine set frame deadlines. Metal reused bindings and copied fewer shader constants. | The M5 Air averaged **8.35 ms** from frame start to presentation at 4K. Game CPU power was 0.205 W. |
 | [Metal E162](measurements/README.md#e162-on-inferno) | Two more round-end images can keep the HUD pass color-only. | In a 30-second Inferno replay on the M5 Air, whole power fell from 10.76 to 10.45 W. Frame start to presentation averaged 8.95 and 9.05 ms. |
 
+The CS:S E162M graphics changes and the HL2 target are described in [Game targets](games/README.md).
+
 The M1 Max panel test used the built-in display. A separate 4K test on an
 external 60 Hz display paired OpenGL with E22. Whole-Mac power fell from
 26.30 W to 22.39 W, while kernel CPU use rose from 15.1% to 87.6% of one core.
@@ -76,60 +85,53 @@ Metal only when started with `-metal`; otherwise it runs on OpenGL.
 
 E91 also fixes SDL3 menu shortcuts, HUD text scaling and crouch animation.
 
-Tested with Counter-Strike: Source on an M1 Max (macOS 26.7) and an M5 MacBook Air
-(macOS 27.2). Other games on the engine (Half-Life 2, Portal and the rest) are untested and
-probably use shader programs that have no Metal version yet.
+The renderer and settings were developed with CS:S and Half-Life 2.
+Half-Life 2 remains experimental. The Episodes, Portal and other games
+have no build target here. The [validation notes](games/README.md) describe
+which parts were checked independently of a packaged game.
 
-macOS on Apple silicon only. The patches also change how the Mac version behaves with OpenGL
-(Retina fullscreen and resolutions, high-DPI menus, a frame limiter that sleeps, SDL3), and
-nothing here has been built or tested on Windows or Linux.
+Apple silicon macOS only. Some earlier patches also affect OpenGL, including
+Retina fullscreen, high-DPI menus, frame limiting and SDL3.
 
 ## Building
 
+Use Git, Python 3, CMake, pkg-config and Xcode with its Metal compiler.
+Choose one target, or build both in separate output folders.
+
 ```sh
-./build.sh
+./build.sh cstrike   # default, also ./build.sh
+./build.sh hl2
 ```
 
-This clones nillerusr/source-engine at
-[9f9a2053](https://github.com/nillerusr/source-engine/commit/9f9a2053b7a449ec8389c3eeaad693aa113396ec),
-applies the patches, copies `togl/metal` in, builds the engine with SDL 3.4.22 and compiles the
-Metal shaders. You need Git, Python 3, CMake, pkg-config and Xcode with its Metal compiler. The
-script fetches SDL 3.4.22, libpng 1.6.55 and fontconfig 2.15.0 at those versions.
+The build uses [upstream 9f9a2053](https://github.com/nillerusr/source-engine/commit/9f9a2053b7a449ec8389c3eeaad693aa113396ec), SDL 3.4.22, libpng 1.6.55 and fontconfig 2.15.0. It defaults to four parallel jobs and a macOS 26.7 deployment target. Set `SOURCE_METAL_JOBS` to change the job count. The default output folders are `out` for CS:S and `out-hl2` for HL2. If using `SOURCE_METAL_BUILD_DIR`, set it for both build and launch and give each target its own folder.
 
-It produces:
+### Game data and launch
 
-- `out/runtime/hl2_launcher`, `out/runtime/bin` and `out/runtime/cstrike/bin`: the engine and
-  the game libraries.
-- `out/metal-shaders`: the shader sources, their lists and the compiled variants.
-
-### Running Counter-Strike: Source
-
-Use your own compatible game content. Place the contents of the game's `cstrike/`, `hl2/` and
-`platform/` directories under the matching directories in `out/runtime/`. Preserve the built
-game libraries in `cstrike/bin/`. The tested retail game build (25338318) also needed shader
-bytecode matching this engine's variant tables. Using the retail tables alone left some Dust II
-walls invisible. Given the matching Half-Life 2 Demo VPK directory index and shard 003, this
-command creates the verified overrides from your files:
+1. Copy content from your own installation into the target's `runtime` folder. Include `hl2/` and `platform/` for both games, plus `cstrike/` for CS:S. Preserve the newly built launcher, libraries, `bin/` directories and `custom/metal-video/`.
+2. The tested retail versions use some different shader indices. Drawing with mismatched tables can leave surfaces invisible. Use the matching Half-Life 2 Demo VPK index and shard 003 to extract the overrides for your target into an empty folder.
+3. Launch the game with its matching script. Open **Options > Video > Advanced**.
 
 ```sh
+# Counter-Strike: Source, for local play
 python3 tools/extract-shaders.py "/path/to/demo-vpks" \
   out/runtime/hl2/hl2_misc_dir.vpk out/runtime/cstrike/custom/source-shaders
+./run.sh cstrike
+
+# Half-Life 2
+python3 tools/extract-shaders.py "/path/to/demo-vpks" \
+  out-hl2/runtime/hl2/hl2_misc_dir.vpk out-hl2/runtime/hl2/custom/source-shaders
+./run.sh hl2
 ```
 
-The direct engine launch defaults to OpenGL. To use Metal with the settings used for the
-comparison, run from the repository directory:
-
-```sh
-export CSS_METAL_SHADERS="$PWD/out/metal-shaders"
-export CSS_METAL_DIRECT_BLOOM=1
-cd out/runtime
-./hl2_launcher -game cstrike -metal -source-retina +mat_metal_scene_bloom 2 \
-  +mat_metal_meter_stride 1 +fps_max 120 +mat_vsync 0
-```
+The wrapper selects Metal, a shader folder and a saved cap before startup.
+Launching `hl2_launcher` directly still defaults to OpenGL. Keep the two
+games' libraries separate. The HL2 fog fields change the data exchanged
+by the client and server. Use a separate profile and keep existing saves
+safe when trying an experimental build.
 
 ## Patches
 
-All against 9f9a2053.
+The build applies the shared patches to 9f9a2053, followed by the selected game patches.
 
 - `0002` uses the header of the libjpeg the engine links (a build fix).
 - `0003` fullscreen at the display's own pixel size on Retina displays.
@@ -156,6 +158,10 @@ All against 9f9a2053.
 - `0032` scales chat and the location below the radar with the HUD.
 - `0033` handles animation layers with four missing timing values, seen in crouch poses.
 - `0034` adds a player name field to the standalone client's multiplayer options.
+- `0035` connects radial fog, filtering and mesh lifetime fixes.
+- `0036` corrects font metrics, small glyph handling and chat scaling.
+- `0037-detail-sprites` corrects 64-bit detail sprite indexing.
+- [Game patches](games/README.md) apply the matching world, video and lighting changes.
 
 Patch `0014` asks the backend for the next frame deadline. E91 handles the case
 where both the cap and display are 120 Hz with vsync off. The round-end panel

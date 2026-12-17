@@ -1,0 +1,1013 @@
+diff --git a/game/client/viewpostprocess.cpp b/game/client/viewpostprocess.cpp
+--- a/game/client/viewpostprocess.cpp
++++ b/game/client/viewpostprocess.cpp
+@@ -66,5 +66,11 @@ ConVar mat_hdr_tonemapscale( "mat_hdr_tonemapscale", "1.0", FCVAR_CHEAT );
+ ConVar mat_hdr_uncapexposure( "mat_hdr_uncapexposure", "0", FCVAR_CHEAT );
+ ConVar mat_force_bloom("mat_force_bloom","0", FCVAR_CHEAT);
++#if defined( OSX ) && defined( HL2_CLIENT_DLL )
++ConVar mat_disable_bloom("mat_disable_bloom","0", FCVAR_ARCHIVE);
++static ConVar mat_metal_aa( "mat_metal_aa", "0", FCVAR_ARCHIVE,
++	"Scene anti-aliasing on Metal (0 off, 1 Valve AA, 2 FXAA)", true, 0, true, 2 );
++#else
+ ConVar mat_disable_bloom("mat_disable_bloom","0");
++#endif
+ ConVar mat_debug_bloom("mat_debug_bloom","0", FCVAR_CHEAT);
+ ConVar mat_colorcorrection( "mat_colorcorrection", "0" );
+@@ -1355,4 +1361,17 @@ IMaterial *CEnginePostMaterialProxy::GetMaterial()
+ void CEnginePostMaterialProxy::SetupEnginePostMaterialAA( bool bPerformSoftwareAA, float flAAStrength )
+ {
++#if defined( OSX ) && defined( HL2_CLIENT_DLL )
++	// Use one precompiled five-tap combination. A negative strength selects
++	// the FXAA branch in the Metal shader. Zero keeps the original path.
++	if ( bPerformSoftwareAA )
++	{
++		s_vBloomAAValues[0] = flAAStrength;
++		s_vBloomAAValues[1] = 0.5f;
++		s_vBloomAAValues[2] = s_vBloomAAValues[3] = 0;
++		s_vBloomAAValues2[0] = s_vBloomAAValues2[1] = 1.0f;
++		return;
++	}
++	s_vBloomAAValues[1] = 0.0f;
++#endif
+ 	if ( bPerformSoftwareAA )
+ 	{
+@@ -2413,4 +2432,13 @@ void DoEnginePostProcessing( int x, int y, int w, int h, bool bFlashlightIsOn, b
+ 			// bloom, software-AA and colour-correction (applied in 1 pass, after generation of the bloom texture)
+ 			bool  bPerformSoftwareAA	= IsX360() && ( engine->GetDXSupportLevel() >= 90 ) && ( flAAStrength != 0.0f );
++#if defined( OSX ) && defined( HL2_CLIENT_DLL )
++			static const bool metal = CommandLine()->FindParm( "-metal" ) != 0;
++			const int aa = mat_metal_aa.GetInt();
++			if ( metal && !bPostVGui && aa && engine->GetDXSupportLevel() >= 90 )
++			{
++				bPerformSoftwareAA = true;
++				flAAStrength = aa == 2 ? -1.0f : 1.0f;
++			}
++#endif
+ 			bool  bPerformBloom			= !bPostVGui && ( flBloomScale > 0.0f ) && ( engine->GetDXSupportLevel() >= 90 );
+ 			bool  bPerformColCorrect	= !bPostVGui && 
+diff --git a/gameui/LayoutCheck.h b/gameui/LayoutCheck.h
+new file mode 100644
+--- /dev/null
++++ b/gameui/LayoutCheck.h
+@@ -0,0 +1,40 @@
++// For options pages whose layout file is of another version than this code.
++
++#ifndef LAYOUT_CHECK_H
++#define LAYOUT_CHECK_H
++#ifdef _WIN32
++#pragma once
++#endif
++
++#include "vgui_controls/ComboBox.h"
++#include "vgui_controls/Panel.h"
++
++// Games bring their own layout files, and Valve's newer ones leave out controls that this code still creates. Such a
++// control stays in the corner of the page with the size every panel starts with, on top of the others. Call this
++// after LoadControlSettings.
++inline bool HideIfNotInLayout( vgui::Panel *pControl )
++{
++	int x, y;
++	pControl->GetPos( x, y );
++	if ( x != 0 || y != 0 )
++		return false;
++
++	pControl->SetVisible( false );
++	return true;
++}
++
++// The other way round: the newer files also bring lists that nothing here fills, for settings this engine does not
++// have. LoadControlSettings makes them from the file, empty.
++inline void HideIfEmpty( vgui::Panel *pPage, const char *pszList, const char *pszLabel )
++{
++	vgui::ComboBox *pList = dynamic_cast<vgui::ComboBox *>( pPage->FindChildByName( pszList ) );
++	if ( !pList || pList->GetItemCount() > 0 )
++		return;
++
++	pList->SetVisible( false );
++	vgui::Panel *pLabel = pPage->FindChildByName( pszLabel );
++	if ( pLabel )
++		pLabel->SetVisible( false );
++}
++
++#endif // LAYOUT_CHECK_H
+diff --git a/gameui/OptionsSubVideo.cpp b/gameui/OptionsSubVideo.cpp
+--- a/gameui/OptionsSubVideo.cpp
++++ b/gameui/OptionsSubVideo.cpp
+@@ -35,7 +35,12 @@
+ #if defined( OSX )
+ #include <dlfcn.h> // SourcePanelSize
++#include <unistd.h>
++#include <limits.h>
++#include <stdlib.h>
++#include "vgui_controls/Label.h"
+ #endif
+ 
+ #include "inetchannelinfo.h"
++#include "LayoutCheck.h"
+ 
+ extern IMaterialSystem *materials;
+@@ -431,4 +436,55 @@ public:
+ 
+ 		LoadControlSettings( "resource/OptionsSubVideoAdvancedDlg.res" );
++		HideIfNotInLayout( m_pHDR );
++		HideIfNotInLayout( m_pDXLevel );
++		HideIfEmpty( this, "ClassicEffects", "ClassicEffectsLabel" );
++#if defined( OSX )
++		m_bMetalVideo = CommandLine()->FindParm( "-metal" ) && !CommandLine()->FindParm( "-noshaderapi" )
++			&& !Q_stricmp( CommandLine()->ParmValue( "-game", "" ), "hl2" );
++		if ( m_bMetalVideo )
++		{
++			// HL2's Mac layout leaves the Classic Effects slot empty. Use
++			// that space for Bloom and keep the existing FOV controls intact.
++			Panel *slot = FindChildByName( "ClassicEffects" );
++			if ( slot && !slot->IsVisible() )
++			{
++				int x, y, w, h;
++				slot->GetBounds( x, y, w, h );
++				const char *text = g_pVGuiLocalize->Find( "#GameUI_Bloom" ) ? "#GameUI_Bloom" : "Bloom";
++				m_pBloom = new CheckButton( this, "Bloom", text );
++				m_pBloom->SetBounds( x, y, GetWide() - 2 * x, h );
++				m_pBloom->SetTabPosition( 12 );
++				if ( getenv( "HL2_METAL_LIMIT_FILE" ) )
++				{
++					// Preserve the FOV slider. Use the last column beside Bloom.
++					int right, unused, wide, tall;
++					m_pMulticore->GetBounds( right, unused, wide, tall );
++					m_pBloom->SetWide( right - x - 4 );
++					Label *label = new Label( this, "FrameLimitLabel", "Frame limit" );
++					label->SetBounds( right, y - tall, wide, tall );
++					m_pLimit = new ComboBox( this, "FrameLimit", 2, false );
++					m_pLimit->SetBounds( right, y, wide, tall );
++					m_pLimit->AddItem( "60 FPS", NULL );
++					m_pLimit->AddItem( "120 FPS", NULL );
++					m_pLimit->SetTabPosition( 13 );
++				}
++			}
++			// Neither the hidden HDR control nor the disabled DX selector
++			// should change settings when the player applies another edit.
++			if ( !m_pHDR->IsVisible() )
++				m_pHDR->SetEnabled( false );
++			// This launcher uses single-sample Metal targets. The scene is
++			// filtered by the client before VGUI draws.
++			m_pAntialiasingMode->DeleteAllItems();
++			m_pAntialiasingMode->AddItem( "Off", NULL );
++			m_pAntialiasingMode->AddItem( "Valve AA", NULL );
++			m_pAntialiasingMode->AddItem( "FXAA", NULL );
++		}
++		// Do not add a fourth shadow choice to the normal HL2 menu.
++		// Show it only when the profile actually uses that combination.
++		if ( m_bMetalVideo && materials->SupportsShadowDepthTextures()
++			&& ConVarRef( "r_flashlightdepthtexture" ).GetBool() && !ConVarRef( "r_shadowrendertotexture" ).GetBool() )
++			m_nFlashlightOnly = m_pShadowDetail->AddItem( "Flashlight only", NULL );
++#endif
+ 		MoveToCenterOfScreen();
+ 		SetSizeable( false );
+@@ -465,4 +521,28 @@ public:
+ 	}
+ 
++	// The number beside the slider for the field of view; the layout file only has the 75 it starts with.
++	virtual void OnThink()
++	{
++		BaseClass::OnThink();
++
++		CCvarSlider *pSlider = dynamic_cast<CCvarSlider *>( FindChildByName( "FOVSlider" ) );
++		Label *pValue = dynamic_cast<Label *>( FindChildByName( "FOVValueLabel" ) );
++		if ( !pSlider || !pValue )
++			return;
++
++		// Compared with the label itself: loading the layout again puts the 75 back.
++		char szFOV[16], szShown[16];
++		const int degrees = (int)pSlider->GetSliderValue();
++#if defined( OSX )
++		if ( m_bMetalVideo && degrees == 90 )
++			Q_strncpy( szFOV, "90*", sizeof( szFOV ) );
++		else
++#endif
++			Q_snprintf( szFOV, sizeof( szFOV ), "%d", degrees );
++		pValue->GetText( szShown, sizeof( szShown ) );
++		if ( Q_strcmp( szFOV, szShown ) )
++			pValue->SetText( szFOV );
++	}
++
+ 	virtual void Activate()
+ 	{
+@@ -471,4 +551,19 @@ public:
+ 		input()->SetAppModalSurface(GetVPanel());
+ 
++#if defined( OSX )
++		if ( m_bMetalVideo )
++		{
++			ResetLimit();
++			if ( m_bUseChanges && m_bHaveVideoSnapshot )
++			{
++				m_pFilteringMode->SilentActivateItem( m_AcceptedDetails.filter );
++				m_pShadowDetail->SilentActivateItem( m_AcceptedDetails.shadow );
++				m_pWaterDetail->SilentActivateItem( m_AcceptedDetails.water );
++				m_pAntialiasingMode->SilentActivateItemByRow( m_AcceptedDetails.aa );
++				if ( m_pBloom )
++					m_pBloom->SetSelected( m_AcceptedDetails.bloom );
++			}
++		}
++#endif
+ 		if (!m_bUseChanges)
+ 		{
+@@ -509,4 +604,8 @@ public:
+ 	MESSAGE_FUNC_PTR( OnTextChanged, "TextChanged", panel )
+ 	{
++#if defined( OSX )
++		if ( m_pBloom && panel == m_pHDR )
++			UpdateBloomAvailability();
++#endif
+ 		if ( panel == m_pDXLevel && RequiresRestart() )
+ 		{
+@@ -548,4 +647,14 @@ public:
+ 	MESSAGE_FUNC( OK_Confirmed, "OK_Confirmed" )
+ 	{
++#if defined( OSX )
++		if ( m_bMetalVideo )
++		{
++			m_AcceptedDetails = CurrentDetails();
++			if ( m_pLimit && m_pLimit->IsEnabled() )
++				m_nAcceptedLimit = m_pLimit->GetActiveItem();
++			if ( m_AcceptedDetails != m_SavedDetails || m_nAcceptedLimit != m_nSavedLimit )
++				PostMessage( GetParent(), new KeyValues( "ApplyButtonEnable" ) );
++		}
++#endif
+ 		m_bUseChanges = true;
+ 		Close();
+@@ -554,4 +663,55 @@ public:
+ 	void MarkDefaultSettingsAsRecommended()
+ 	{
++#if defined( OSX )
++		if ( m_bMetalVideo )
++		{
++			m_pWaterDetail->UpdateItem( m_pWaterDetail->GetItemIDFromRow( 0 ), "Map default", NULL );
++			m_pMulticore->UpdateItem( m_pMulticore->GetItemIDFromRow( 1 ), "Automatic", NULL );
++			auto hint = []( Panel *control, const char *text )
++			{
++				if ( !control )
++					return;
++				Panel *parts[] = { control, control->FindChildByName( "Button" ) };
++				for ( Panel *part : parts )
++				{
++					if ( !part )
++						continue;
++					BaseTooltip *tip = part->GetTooltip();
++					tip->SetText( text );
++					tip->SetTooltipFormatToMultiLine();
++					tip->SetTooltipDelay( 400 );
++				}
++			};
++			auto choice = [&]( ComboBox *box, int row, const char *text )
++			{
++				if ( !box || row >= box->GetItemCount() )
++					return;
++				SetComboItemAsRecommended( box, box->GetItemIDFromRow( row ) );
++				hint( box, text );
++			};
++			choice( m_pModelDetail, 2, "High (recommended). Keeps characters and distant props detailed." );
++			choice( m_pTextureDetail, 3, "Very High (recommended). Uses sharper textures when available. Needs more graphics memory." );
++			choice( m_pShaderDetail, 1, "High (recommended). Shows detailed lighting and material effects." );
++			choice( m_pWaterDetail, 2, "Reflect all (recommended). Includes objects in reflections. Map default lets each material decide." );
++			if ( materials->SupportsShadowDepthTextures() )
++				choice( m_pShadowDetail, 2, "High (recommended). Adds flashlight shadows. Turn the light off and on after changing this." );
++			else
++				choice( m_pShadowDetail, 1, "Medium (recommended). Casts detailed shadows from models." );
++			choice( m_pColorCorrection, 1, "Enabled (recommended). Applies colour effects supplied by the game." );
++			choice( m_pAntialiasingMode, 0, "Off (recommended). Smoothing edges uses more power at high resolutions." );
++			choice( m_pFilteringMode, 5, "16x (recommended). Keeps floors and walls sharp when viewed at an angle." );
++			choice( m_pVSync, 0, "Disabled (recommended). Reduces delay. Enable it if you see tearing." );
++			choice( m_pMotionBlur, 0, "Disabled (recommended). Keeps the picture clear during quick turns." );
++			choice( m_pMulticore, 1, "Automatic (recommended). Allows a separate render thread. VSync can switch rendering to one thread." );
++			choice( m_pLimit, 1, "120 FPS (recommended) for smoother motion. Choose 60 FPS to reduce power use." );
++			if ( CCvarSlider *fov = dynamic_cast<CCvarSlider *>( FindChildByName( "FOVSlider" ) ) )
++			{
++				fov->SetTickCaptions( "75 (Valve)", "110" );
++				hint( fov, "90 is the Mac default. Valve's original is 75. A higher value shows more to the sides." );
++			}
++			hint( m_pBloom, "On (recommended). Adds a glow around bright lights on maps with HDR." );
++			return;
++		}
++#endif
+ 		// Pull in data from dxsupport.cfg database (includes fine-grained per-vendor/per-device config data)
+ 		KeyValues *pKeyValues = new KeyValues( "config" );
+@@ -626,6 +786,15 @@ public:
+ 		// Map desired mode to list item number
+ 		int nMSAAMode = FindMSAAMode( nAASamples, nAAQuality );
++#if defined( OSX )
++		if ( m_bMetalVideo )
++			nMSAAMode = m_pAntialiasingMode->GetItemIDFromRow( 0 );
++#endif
+ 		SetComboItemAsRecommended( m_pAntialiasingMode, nMSAAMode );
+ 
++#if defined( OSX )
++		if ( m_nFlashlightOnly >= 0 && nShadowDepthTextureShadows && !nRenderToTextureShadows )
++			SetComboItemAsRecommended( m_pShadowDetail, m_nFlashlightOnly );
++		else
++#endif
+ 		if ( nShadowDepthTextureShadows )
+ 			SetComboItemAsRecommended( m_pShadowDetail, 2 );	// Shadow depth mapping (in addition to RTT shadows)
+@@ -682,6 +851,36 @@ public:
+ 		if ( !m_bUseChanges )
+ 			return;
++
++#if defined( OSX )
++		// Advanced/OK accepts these choices. Reopening Advanced and cancelling
++		// must not replace the choices before the parent dialog applies them.
++		if ( m_bHaveVideoSnapshot )
++		{
++			ApplyLimit();
++			if ( m_AcceptedDetails.filter != m_SavedDetails.filter )
++				ApplyFiltering( m_AcceptedDetails.filter );
++			if ( m_AcceptedDetails.shadow != m_SavedDetails.shadow )
++				ApplyShadows( m_AcceptedDetails.shadow );
++			if ( m_AcceptedDetails.water != m_SavedDetails.water )
++				ApplyWater( m_AcceptedDetails.water );
++			if ( m_AcceptedDetails.aa != m_SavedDetails.aa )
++				ApplyChangesToConVar( "mat_metal_aa", m_AcceptedDetails.aa );
++			if ( m_pBloom && m_AcceptedDetails.bloom != m_SavedDetails.bloom )
++				ApplyChangesToConVar( "mat_disable_bloom", !m_AcceptedDetails.bloom );
++			m_SavedDetails = m_AcceptedDetails;
++			m_bUseChanges = false;
++			// Other controls can round the engine's values when the dialog opens.
++			if ( !OtherVideoSettingsChanged( false ) )
++				return;
++		}
++#endif
+ 		
+ 		KeyValues *pActiveItem = m_pDXLevel->GetActiveItemUserData();
++#if defined( OSX )
++		// The disabled DX label can disagree with the current level.
++		// It is display-only. Neither apply it nor request a disconnect for it.
++		if ( m_bHaveVideoSnapshot && !m_pDXLevel->IsEnabled() )
++			pActiveItem = nullptr;
++#endif
+ 		if ( pActiveItem )
+ 		{
+@@ -692,36 +891,19 @@ public:
+ 		ApplyChangesToConVar( "mat_picmip", 2 - m_pTextureDetail->GetActiveItem());
+ 
+-		// reset everything tied to the filtering mode, then the switch sets the appropriate one
+-		ApplyChangesToConVar( "mat_trilinear", false );
+-		ApplyChangesToConVar( "mat_forceaniso", 1 );
+-		switch ( m_pFilteringMode->GetActiveItem() )
+-		{
+-		case 0:
+-			break;
+-		case 1:
+-			ApplyChangesToConVar( "mat_trilinear", true );
+-			break;
+-		case 2:
+-			ApplyChangesToConVar( "mat_forceaniso", 2 );
+-			break;
+-		case 3:
+-			ApplyChangesToConVar( "mat_forceaniso", 4 );
+-			break;
+-		case 4:
+-			ApplyChangesToConVar( "mat_forceaniso", 8 );
+-			break;
+-		case 5:
+-			ApplyChangesToConVar( "mat_forceaniso", 16 );
+-			break;
+-		default:
+-			// Trilinear.
+-			ApplyChangesToConVar( "mat_forceaniso", 1 );
+-			break;
+-		}
++#if defined( OSX )
++		if ( !m_bHaveVideoSnapshot )
++#endif
++			ApplyFiltering( m_pFilteringMode->GetActiveItem() );
+ 
+ 		// Set the AA convars according to the menu item chosen
+ 		int nActiveAAItem = m_pAntialiasingMode->GetActiveItem();
+-		ApplyChangesToConVar( "mat_antialias", m_nAAModes[nActiveAAItem].m_nNumSamples );
+-		ApplyChangesToConVar( "mat_aaquality", m_nAAModes[nActiveAAItem].m_nQualityLevel );
++#if defined( OSX )
++		// Leave any saved OpenGL choice alone when MSAA is unavailable.
++		if ( !m_bMetalVideo )
++#endif
++		{
++			ApplyChangesToConVar( "mat_antialias", m_nAAModes[nActiveAAItem].m_nNumSamples );
++			ApplyChangesToConVar( "mat_aaquality", m_nAAModes[nActiveAAItem].m_nQualityLevel );
++		}
+ 
+ 		if( m_pHDR->IsEnabled() )
+@@ -732,44 +914,15 @@ public:
+ 		}
+ 
+-		if ( m_pShadowDetail->GetActiveItem() == 0 )						// Blobby shadows
+-		{
+-			ApplyChangesToConVar( "r_shadowrendertotexture", 0 );			// Turn off RTT shadows
+-			ApplyChangesToConVar( "r_flashlightdepthtexture", 0 );			// Turn off shadow depth textures
+-		}
+-		else if ( m_pShadowDetail->GetActiveItem() == 1 )					// RTT shadows only
+-		{
+-			ApplyChangesToConVar( "r_shadowrendertotexture", 1 );			// Turn on RTT shadows
+-			ApplyChangesToConVar( "r_flashlightdepthtexture", 0 );			// Turn off shadow depth textures
+-		}
+-		else if ( m_pShadowDetail->GetActiveItem() == 2 )					// Shadow depth textures
+-		{
+-			ApplyChangesToConVar( "r_shadowrendertotexture", 1 );			// Turn on RTT shadows
+-			ApplyChangesToConVar( "r_flashlightdepthtexture", 1 );			// Turn on shadow depth textures
+-		}
++#if defined( OSX )
++		if ( !m_bHaveVideoSnapshot )
++#endif
++			ApplyShadows( m_pShadowDetail->GetActiveItem() );
+ 
+ 		ApplyChangesToConVar( "mat_reducefillrate", ( m_pShaderDetail->GetActiveItem() > 0 ) ? 0 : 1 );
+ 
+-		switch ( m_pWaterDetail->GetActiveItem() )
+-		{
+-		default:
+-		case 0:
+-#ifndef _X360
+-			ApplyChangesToConVar( "r_waterforceexpensive", false );
+-#endif
+-			ApplyChangesToConVar( "r_waterforcereflectentities", false );
+-			break;
+-		case 1:
+-#ifndef _X360
+-			ApplyChangesToConVar( "r_waterforceexpensive", true );
+-#endif
+-			ApplyChangesToConVar( "r_waterforcereflectentities", false );
+-			break;
+-		case 2:
+-#ifndef _X360
+-			ApplyChangesToConVar( "r_waterforceexpensive", true );
++#if defined( OSX )
++		if ( !m_bHaveVideoSnapshot )
+ #endif
+-			ApplyChangesToConVar( "r_waterforcereflectentities", true );
+-			break;
+-		}
++			ApplyWater( m_pWaterDetail->GetActiveItem() );
+ 
+ 		ApplyChangesToConVar( "mat_vsync", m_pVSync->GetActiveItem() );	 
+@@ -791,4 +944,7 @@ public:
+ 	virtual void OnResetData()
+ 	{
++#if defined( OSX )
++		m_bHaveVideoSnapshot = false;
++#endif
+ 		ConVarRef mat_dxlevel( "mat_dxlevel" );
+ 		ConVarRef r_rootlod( "r_rootlod" );
+@@ -818,6 +974,16 @@ public:
+ 		if ( r_flashlightdepthtexture.GetBool() )		// If we're doing flashlight shadow depth texturing...
+ 		{
+-			r_shadowrendertotexture.SetValue( 1 );		// ...be sure render to texture shadows are also on
+-			m_pShadowDetail->ActivateItem( 2 );
++#if defined( OSX )
++			// A flashlight shadow does not imply the user enabled player shadows.
++			// The original dialog wrote this even when cancelled.
++			if ( !m_bMetalVideo )
++#endif
++				r_shadowrendertotexture.SetValue( 1 );
++#if defined( OSX )
++			if ( m_nFlashlightOnly >= 0 && !r_shadowrendertotexture.GetBool() )
++				m_pShadowDetail->ActivateItem( m_nFlashlightOnly );
++			else
++#endif
++				m_pShadowDetail->ActivateItem( 2 );
+ 		}
+ 		else if ( r_shadowrendertotexture.GetBool() )	// RTT shadows, but not shadow depth texturing
+@@ -863,8 +1029,17 @@ public:
+ 		int nAASamples = mat_antialias.GetInt();
+ 		int nAAQuality = mat_aaquality.GetInt();
+-		int nMSAAMode = FindMSAAMode( nAASamples, nAAQuality );
+-		m_pAntialiasingMode->ActivateItem( nMSAAMode );
+-	
+-		m_pAntialiasingMode->SetEnabled( m_nNumAAModes > 1 );
++#if defined( OSX )
++		if ( m_bMetalVideo )
++		{
++			ConVarRef aa( "mat_metal_aa", true );
++			m_pAntialiasingMode->SilentActivateItemByRow( aa.IsValid() ? clamp( aa.GetInt(), 0, 2 ) : 0 );
++			m_pAntialiasingMode->SetEnabled( aa.IsValid() );
++		}
++		else
++#endif
++		{
++			m_pAntialiasingMode->ActivateItem( FindMSAAMode( nAASamples, nAAQuality ) );
++			m_pAntialiasingMode->SetEnabled( m_nNumAAModes > 1 );
++		}
+ 
+ #ifndef _X360
+@@ -914,4 +1089,18 @@ public:
+ 		Q_snprintf(dxVer, sizeof(dxVer), "DirectX v%d.%d", majorVersion, minorVersion);
+ 		SetControlString("dxinstalledlabel", dxVer);
++#if defined( OSX )
++		if ( m_bMetalVideo )
++		{
++			if ( m_pBloom )
++			{
++				ConVarRef disabled( "mat_disable_bloom", true );
++				m_pBloom->SetSelected( disabled.IsValid() && !disabled.GetBool() );
++				UpdateBloomAvailability();
++			}
++			m_SavedDetails = m_AcceptedDetails = CurrentDetails();
++			OtherVideoSettingsChanged( true );
++			m_bHaveVideoSnapshot = true;
++		}
++#endif
+ 	}
+ 
+@@ -932,6 +1121,5 @@ public:
+ 			}
+ 
+-			m_bUseChanges = true;
+-			Close();
++			OK_Confirmed();
+ 		}
+ 		else
+@@ -956,4 +1144,10 @@ public:
+ 	bool RequiresRestart()
+ 	{
++#if defined( OSX )
++		// Populating the DX/HDR lists also posts TextChanged. A disconnect
++		// only makes sense for a change that will actually be applied.
++		if ( m_bMetalVideo && ( !m_bHaveVideoSnapshot || !OtherVideoSettingsChanged( false ) ) )
++			return false;
++#endif
+ 		if ( GameUI().IsInLevel() )
+ 		{
+@@ -966,4 +1160,8 @@ public:
+ 			KeyValues *pUserData = m_pDXLevel->GetActiveItemUserData();
+ 			Assert( pUserData );
++#if defined( OSX )
++			if ( m_bHaveVideoSnapshot && !m_pDXLevel->IsEnabled() )
++				pUserData = nullptr;
++#endif
+ 			if ( pUserData && mat_dxlevel.GetInt() != pUserData->GetInt("dxlevel") )
+ 			{
+@@ -984,4 +1182,213 @@ public:
+ 
+ private:
++	void ApplyFiltering( int choice )
++	{
++		// reset everything tied to the filtering mode, then the switch sets the appropriate one
++		ApplyChangesToConVar( "mat_trilinear", false );
++		ApplyChangesToConVar( "mat_forceaniso", 1 );
++		switch ( choice )
++		{
++		case 0:
++			break;
++		case 1:
++			ApplyChangesToConVar( "mat_trilinear", true );
++			break;
++		case 2:
++			ApplyChangesToConVar( "mat_forceaniso", 2 );
++			break;
++		case 3:
++			ApplyChangesToConVar( "mat_forceaniso", 4 );
++			break;
++		case 4:
++			ApplyChangesToConVar( "mat_forceaniso", 8 );
++			break;
++		case 5:
++			ApplyChangesToConVar( "mat_forceaniso", 16 );
++			break;
++		default:
++			// Trilinear.
++			ApplyChangesToConVar( "mat_forceaniso", 1 );
++			break;
++		}
++	}
++
++	void ApplyShadows( int choice )
++	{
++		if ( choice == 0 )						// Blobby shadows
++		{
++			ApplyChangesToConVar( "r_shadowrendertotexture", 0 );			// Turn off RTT shadows
++			ApplyChangesToConVar( "r_flashlightdepthtexture", 0 );			// Turn off shadow depth textures
++		}
++		else if ( choice == 1 )					// RTT shadows only
++		{
++			ApplyChangesToConVar( "r_shadowrendertotexture", 1 );			// Turn on RTT shadows
++			ApplyChangesToConVar( "r_flashlightdepthtexture", 0 );			// Turn off shadow depth textures
++		}
++		else if ( choice == 2 )					// Shadow depth textures
++		{
++			ApplyChangesToConVar( "r_shadowrendertotexture", 1 );			// Turn on RTT shadows
++			ApplyChangesToConVar( "r_flashlightdepthtexture", 1 );			// Turn on shadow depth textures
++		}
++#if defined( OSX )
++		else if ( m_nFlashlightOnly >= 0 && choice == m_nFlashlightOnly )
++		{
++			ApplyChangesToConVar( "r_shadowrendertotexture", 0 );
++			ApplyChangesToConVar( "r_flashlightdepthtexture", 1 );
++		}
++#endif
++	}
++
++	void ApplyWater( int choice )
++	{
++		switch ( choice )
++		{
++		default:
++		case 0:
++#ifndef _X360
++			ApplyChangesToConVar( "r_waterforceexpensive", false );
++#endif
++			ApplyChangesToConVar( "r_waterforcereflectentities", false );
++			break;
++		case 1:
++#ifndef _X360
++			ApplyChangesToConVar( "r_waterforceexpensive", true );
++#endif
++			ApplyChangesToConVar( "r_waterforcereflectentities", false );
++			break;
++		case 2:
++#ifndef _X360
++			ApplyChangesToConVar( "r_waterforceexpensive", true );
++#endif
++			ApplyChangesToConVar( "r_waterforcereflectentities", true );
++			break;
++		}
++	}
++
++#if defined( OSX )
++	ComboBox *m_pLimit = nullptr;
++	int m_nSavedLimit = -1, m_nAcceptedLimit = -1;
++
++	bool CanSetLimit()
++	{
++		// The main menu can run a local background map. Keep the
++		// engine's connection restriction for remote games and demos.
++		if ( engine->IsPlayingDemo() )
++			return false;
++		if ( !engine->IsConnected() )
++			return true;
++		INetChannelInfo *net = engine->GetNetChannelInfo();
++		return net && net->IsLoopback() && engine->GetMaxClients() == 1;
++	}
++
++	void ResetLimit()
++	{
++		if ( !m_pLimit )
++			return;
++		ConVarRef fps( "fps_max" );
++		if ( !m_bUseChanges )
++			m_nSavedLimit = m_nAcceptedLimit = fps.GetFloat() == 60 ? 0 : fps.GetFloat() == 120 ? 1 : -1;
++		m_pLimit->SetEnabled( m_nSavedLimit >= 0 && CanSetLimit() );
++		if ( m_nAcceptedLimit >= 0 )
++			m_pLimit->SilentActivateItemByRow( m_nAcceptedLimit );
++		else
++		{
++			char custom[64];
++			Q_snprintf( custom, sizeof( custom ), "%s FPS", fps.GetString() );
++			m_pLimit->SetText( custom );
++		}
++	}
++
++	bool SaveLimit()
++	{
++		const char *path = getenv( "HL2_METAL_LIMIT_FILE" );
++		char temp[PATH_MAX];
++		if ( !path || !*path || strlen( path ) + sizeof( ".XXXXXX" ) > sizeof( temp ) )
++			return false;
++		Q_snprintf( temp, sizeof( temp ), "%s.XXXXXX", path );
++		int fd = mkstemp( temp );
++		if ( fd < 0 )
++			return false;
++		const char *value = m_nAcceptedLimit ? "120\n" : "60\n";
++		const ssize_t len = strlen( value );
++		bool ok = write( fd, value, len ) == len;
++		if ( close( fd ) == 0 && ok && rename( temp, path ) == 0 )
++			return true;
++		unlink( temp );
++		return false;
++	}
++
++	void ApplyLimit()
++	{
++		if ( !m_pLimit || m_nAcceptedLimit < 0 || m_nAcceptedLimit == m_nSavedLimit )
++			return;
++		if ( CanSetLimit() && SaveLimit() )
++		{
++			// Like the engine's own power-saving control, update the live
++			// limiter directly. Console commands reject the background map.
++			ConVarRef fps( "fps_max" );
++			fps.SetValue( m_nAcceptedLimit ? 120 : 60 );
++			m_nSavedLimit = m_nAcceptedLimit;
++			return;
++		}
++		m_nAcceptedLimit = m_nSavedLimit;
++		MessageBox *box = new MessageBox( "Frame limit", "Could not save the frame limit. Check the game profile." );
++		box->DoModal();
++	}
++
++	bool m_bMetalVideo = false;
++	CheckButton *m_pBloom = nullptr;
++	void UpdateBloomAvailability()
++	{
++		ConVarRef disabled( "mat_disable_bloom", true );
++		// The Mac resource omits the HDR selector. Use the live HDR setting.
++		ConVarRef hdr( "mat_hdr_level", true );
++		bool enabled = m_pHDR->IsVisible() ? m_pHDR->GetActiveItem() > 0 : hdr.IsValid() && hdr.GetInt() > 0;
++		m_pBloom->SetEnabled( disabled.IsValid() && enabled );
++	}
++	bool m_bHaveVideoSnapshot = false;
++	int m_nSavedFOV = 0;
++	int m_nSavedItems[9];
++	int m_nFlashlightOnly = -1;
++	struct Details
++	{
++		int filter, shadow, water, aa;
++		bool bloom;
++		bool operator!=( const Details &other ) const
++		{
++			return filter != other.filter || shadow != other.shadow || water != other.water ||
++				aa != other.aa || bloom != other.bloom;
++		}
++	};
++	Details m_SavedDetails = {}, m_AcceptedDetails = {};
++
++	Details CurrentDetails()
++	{
++		int aa = 0;
++		for ( int i = 1; i <= 2; ++i )
++			if ( m_pAntialiasingMode->GetActiveItem() == m_pAntialiasingMode->GetItemIDFromRow( i ) )
++				aa = i;
++		return { m_pFilteringMode->GetActiveItem(), m_pShadowDetail->GetActiveItem(),
++			m_pWaterDetail->GetActiveItem(), aa, m_pBloom && m_pBloom->IsSelected() };
++	}
++
++	bool OtherVideoSettingsChanged( bool capture )
++	{
++		ComboBox *items[] = { m_pModelDetail, m_pTextureDetail,
++			m_pHDR, m_pVSync,
++			m_pMulticore, m_pShaderDetail, m_pColorCorrection, m_pMotionBlur, m_pDXLevel };
++		COMPILE_TIME_ASSERT( ARRAYSIZE( items ) == ARRAYSIZE( m_nSavedItems ) );
++		for ( int i = 0; i < ARRAYSIZE( items ); ++i )
++		{
++			if ( capture )
++				m_nSavedItems[i] = items[i]->GetActiveItem();
++			else if ( m_nSavedItems[i] != items[i]->GetActiveItem() )
++				return true;
++		}
++		CCvarSlider *slider = (CCvarSlider *)FindChildByName( "FOVSlider" );
++		if ( capture && slider )
++			m_nSavedFOV = slider->GetValue();
++		return !capture && slider && slider->GetValue() != m_nSavedFOV;
++	}
++#endif
+ 	bool m_bUseChanges;
+ 	vgui::ComboBox *m_pModelDetail, *m_pTextureDetail, *m_pAntialiasingMode, *m_pFilteringMode;
+@@ -1174,5 +1581,8 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
+ 		m_pHDContent->SetVisible( true );
+ 	}
+-	
++	HideIfNotInLayout( m_pHDContent );
++	HideIfEmpty( this, "HudAspectRatio", "HudAspectRatioLabel" );
++	HideIfEmpty( this, "HDR", "HDR Label" );
++
+ 	// if VR mode isn't available, disable the dropdown
+ 	if( !g_pSourceVR )
+@@ -1348,7 +1758,14 @@ void COptionsSubVideo::PrepareResolutionList()
+ 
+ #if defined( USE_SDL )
+-		// If we are switching to a new display, or the size is greater than the desktop, then
+-		//	display the desktop width and height.
+-		if ( bNewFullscreenDisplay || ( Width > desktopWidth ) || ( Height > desktopHeight ) )
++		bool tooLarge = Width > desktopWidth || Height > desktopHeight;
++#if defined( OSX )
++		// Retina fullscreen can already be rendering above the panel's native size.
++		// Keep that size as the current text when it isn't an offered mode. Otherwise
++		// accepting an unrelated Advanced setting also sends mat_setvideomode.
++		if ( !bWindowed && !config.Windowed() && CommandLine()->FindParm( "-source-retina" ) &&
++			Width == CommandLine()->ParmValue( "-w", 0 ) && Height == CommandLine()->ParmValue( "-h", 0 ) )
++			tooLarge = false;
++#endif
++		if ( bNewFullscreenDisplay || tooLarge )
+ 		{
+ 			Width = desktopWidth;
+diff --git a/public/tier1/KeyValues.h b/public/tier1/KeyValues.h
+--- a/public/tier1/KeyValues.h
++++ b/public/tier1/KeyValues.h
+@@ -121,4 +121,5 @@ public:
+ 	void UsesEscapeSequences(bool state); // default false
+ 	void UsesConditionals(bool state); // default true
++	void UsesWindowsFonts(); // for this file and what it includes: "tall", "name" and whole blocks are those for Windows, not for [$LINUX] or [$POSIX]
+ 	bool LoadFromFile( IBaseFileSystem *filesystem, const char *resourceName, const char *pathID = NULL, bool refreshCache = false );
+ 	bool SaveToFile( IBaseFileSystem *filesystem, const char *resourceName, const char *pathID = NULL, bool sortKeys = false, bool bAllowEmptyString = false, bool bCacheResult = false );
+@@ -329,5 +330,5 @@ private:
+ 	char	   m_iDataType;
+ 	char	   m_bHasEscapeSequences; // true, if while parsing this KeyValue, Escape Sequences are used (default false)
+-	char	   m_bEvaluateConditionals; // true, if while parsing this KeyValue, conditionals blocks are evaluated (default true)
++	char	   m_bEvaluateConditionals; // true, if while parsing this KeyValue, conditionals blocks are evaluated (default true); 2: UsesWindowsFonts
+ 	char	   unused[1];
+ 
+diff --git a/tier1/KeyValues.cpp b/tier1/KeyValues.cpp
+--- a/tier1/KeyValues.cpp
++++ b/tier1/KeyValues.cpp
+@@ -640,4 +640,9 @@ void KeyValues::UsesConditionals(bool state)
+ }
+ 
++void KeyValues::UsesWindowsFonts()
++{
++	m_bEvaluateConditionals = 2;
++}
++
+ 
+ //-----------------------------------------------------------------------------
+@@ -995,4 +1000,5 @@ KeyValues *KeyValues::FindKey(const char *keyName, bool bCreate)
+ 	// look for '/' characters deliminating sub fields
+ 	char szBuf[256];
++	char *pLongName = NULL;
+ 	const char *subStr = strchr(keyName, '/');
+ 	const char *searchStr = keyName;
+@@ -1001,8 +1007,12 @@ KeyValues *KeyValues::FindKey(const char *keyName, bool bCreate)
+ 	if (subStr)
+ 	{
+-		int size = subStr - keyName;
+-		Q_memcpy( szBuf, keyName, size );
+-		szBuf[size] = 0;
+-		searchStr = szBuf;
++		const size_t size = subStr - keyName;
++		// A longer part of the path gets its own room: cut short, it could match another key.
++		if ( size >= sizeof( szBuf ) )
++			pLongName = new char[size + 1];
++		char *pName = pLongName ? pLongName : szBuf;
++		memcpy( pName, keyName, size );
++		pName[size] = 0;
++		searchStr = pName;
+ 	}
+ 
+@@ -1013,4 +1023,5 @@ KeyValues *KeyValues::FindKey(const char *keyName, bool bCreate)
+ 	{
+ 		// not found, couldn't possibly be in key value list
++		delete [] pLongName;
+ 		return NULL;
+ 	}
+@@ -1045,5 +1056,5 @@ KeyValues *KeyValues::FindKey(const char *keyName, bool bCreate)
+ 
+ 			dat->UsesEscapeSequences( m_bHasEscapeSequences != 0 );	// use same format as parent
+-			dat->UsesConditionals( m_bEvaluateConditionals != 0 );
++			dat->m_bEvaluateConditionals = m_bEvaluateConditionals;
+ 
+ 			// insert new key at end of list
+@@ -1064,7 +1075,11 @@ KeyValues *KeyValues::FindKey(const char *keyName, bool bCreate)
+ 		else
+ 		{
++			delete [] pLongName;
+ 			return NULL;
+ 		}
+ 	}
++
++	// the name is not needed any more; release it before looking deeper
++	delete [] pLongName;
+ 	
+ 	// if we've still got a subStr we need to keep looking deeper in the tree
+@@ -1124,5 +1139,5 @@ KeyValues* KeyValues::CreateKeyUsingKnownLastChild( const char *keyName, KeyValu
+ 
+ 	dat->UsesEscapeSequences( m_bHasEscapeSequences != 0 ); // use same format as parent does
+-	dat->UsesConditionals( m_bEvaluateConditionals != 0 );
++	dat->m_bEvaluateConditionals = m_bEvaluateConditionals;
+ 	
+ 	// add into subkey list
+@@ -1920,5 +1935,5 @@ KeyValues *KeyValues::MakeCopy( void ) const
+ 
+ 	newKeyValue->UsesEscapeSequences( m_bHasEscapeSequences != 0 );
+-	newKeyValue->UsesConditionals( m_bEvaluateConditionals != 0 );
++	newKeyValue->m_bEvaluateConditionals = m_bEvaluateConditionals;
+ 
+ 	// copy data
+@@ -2111,5 +2126,5 @@ void KeyValues::ParseIncludedKeys( char const *resourceName, const char *filetoi
+ 
+ 	newKV->UsesEscapeSequences( m_bHasEscapeSequences != 0 );	// use same format as parent
+-	newKV->UsesConditionals( m_bEvaluateConditionals != 0 );
++	newKV->m_bEvaluateConditionals = m_bEvaluateConditionals;
+ 
+ 	if ( newKV->LoadFromFile( pFileSystem, fullpath, pPathID ) )
+@@ -2248,4 +2263,20 @@ bool EvaluateConditional( const char *str )
+ }
+ 
++// See UsesWindowsFonts. The condition behind a value, or before a whole block (pszKey is NULL then): Half-Life 2 has the
++// font of its menu once per system, with size 24 for Linux and 16 for Windows. The achievements have Arial for Windows and
++// Verdana Bold for the others.
++static bool EvaluateFontConditional( const char *str, const char *pszKey )
++{
++	if ( !pszKey || !Q_stricmp( pszKey, "tall" ) || !Q_stricmp( pszKey, "name" ) )
++	{
++		if ( !Q_stricmp( str, "[$LINUX]" ) || !Q_stricmp( str, "[$POSIX]" ) || !Q_stricmp( str, "[!$WINDOWS]" ) )
++			return false;
++		if ( !Q_stricmp( str, "[!$LINUX]" ) || !Q_stricmp( str, "[!$POSIX]" ) || !Q_stricmp( str, "[$WINDOWS]" ) )
++			return true;
++	}
++
++	return EvaluateConditional( str );
++}
++
+ 
+ //-----------------------------------------------------------------------------
+@@ -2309,5 +2340,5 @@ bool KeyValues::LoadFromBuffer( char const *resourceName, CUtlBuffer &buf, IBase
+ 
+ 			pCurrentKey->UsesEscapeSequences( m_bHasEscapeSequences != 0 ); // same format has parent use
+-			pCurrentKey->UsesConditionals( m_bEvaluateConditionals != 0 );
++			pCurrentKey->m_bEvaluateConditionals = m_bEvaluateConditionals;
+ 
+ 			if ( pPreviousKey )
+@@ -2471,7 +2502,10 @@ void KeyValues::RecursiveLoadFromBuffer( char const *resourceName, CUtlBuffer &b
+ 		{
+ 			bAccepted = !m_bEvaluateConditionals || EvaluateConditional( value );
++			const bool bAcceptedAsFont = m_bEvaluateConditionals == 2 && EvaluateFontConditional( value, NULL );
+ 
+ 			// get the real value
+ 			value = ReadToken( buf, wasQuoted, wasConditional );
++			if ( m_bEvaluateConditionals == 2 && value && *value == '{' && !wasQuoted )
++				bAccepted = bAcceptedAsFont;
+ 		}
+ 
+@@ -2578,5 +2612,5 @@ void KeyValues::RecursiveLoadFromBuffer( char const *resourceName, CUtlBuffer &b
+ 			if ( wasConditional )
+ 			{
+-				bAccepted = !m_bEvaluateConditionals || EvaluateConditional( peek );
++				bAccepted = !m_bEvaluateConditionals || ( m_bEvaluateConditionals == 2 ? EvaluateFontConditional( peek, dat->GetName() ) : EvaluateConditional( peek ) );
+ 			}
+ 			else
+diff --git a/vgui2/src/Scheme.cpp b/vgui2/src/Scheme.cpp
+--- a/vgui2/src/Scheme.cpp
++++ b/vgui2/src/Scheme.cpp
+@@ -28,4 +28,5 @@
+ #include "bitmap.h"
+ #include "filesystem.h"
++#include "tier0/icommandline.h"
+ 
+ // memdbgon must be the last include file in a .cpp file!!!
+@@ -340,4 +341,16 @@ HScheme CSchemeManager::FindLoadedScheme(const char *fileName)
+ }
+ 
++//-----------------------------------------------------------------------------
++// Purpose: Valve's current Half-Life 2 takes the sizes for consoles in a font file on a PC, too: "tall_hidef" above 480
++//  lines, "tall_lodef" up to that. Seen in its pictures at 480, 640, 720 and 1169 lines (the icons of the weapons, the
++//  text of cl_showfps). It chooses once, at the start: the sizes stay when the window goes from 720 to 480 lines or
++//  back. Its layouts do not take them, and neither does its Counter-Strike: Source.
++//-----------------------------------------------------------------------------
++static bool UsesConsoleFontSizes()
++{
++	const char *pszGame = V_UnqualifiedFileName( CommandLine()->ParmValue( "-game", "hl2" ) );
++	return !V_stricmp( pszGame, "hl2" ) || !V_stricmp( pszGame, "hl2_complete" ) || !V_stricmp( pszGame, "episodic" ) || !V_stricmp( pszGame, "ep2" ) || !V_stricmp( pszGame, "lostcoast" );
++}
++
+ //-----------------------------------------------------------------------------
+ // Purpose: Constructor
+@@ -379,4 +392,9 @@ HScheme  CSchemeManager::LoadSchemeFromFileEx( VPANEL sizingPanel, const char *f
+ 
+ 	data->UsesEscapeSequences( true );	// VGUI uses this
++#ifdef OSX
++	// The larger sizes for Linux and POSIX make up for fonts that came out too small there. Here they have the height
++	// they have on Windows (linuxfont.cpp), so take its sizes, and its fonts: the Mac has them or a stand-in.
++	data->UsesWindowsFonts();
++#endif
+ 	
+ 	// Look first in game directory
+@@ -398,4 +416,10 @@ HScheme  CSchemeManager::LoadSchemeFromFileEx( VPANEL sizingPanel, const char *f
+ 		data->ProcessResolutionKeys( g_pSurface->GetResolutionKey() );
+ 	}
++	else if ( UsesConsoleFontSizes() )
++	{
++		int nWide, nTall;
++		g_pSurface->GetScreenSize( nWide, nTall );
++		data->ProcessResolutionKeys( nTall <= 480 ? "_lodef" : "_hidef" );
++	}
+ 	if ( IsPC() )
+ 	{
+@@ -818,6 +842,10 @@ void CScheme::ReloadFontGlyphs()
+ 		KeyValues *kv = fonts->FindKey( m_FontAliases[i]._trueFontName.String(), true );
+ 	
++		// Valve's newer chat scheme marks its fonts with "isproportional" "only": whoever asks gets the size that grows with
++		// the screen. The mark itself is no font. It was taken for the first one here, without a name and with the height 0.
++		const bool bProportional = m_FontAliases[i].m_bProportional || !Q_stricmp( kv->GetString( "isproportional", "" ), "only" );
++
+ 		// walk through creating adding the first matching glyph set to the font
+-		for (KeyValues *fontdata = kv->GetFirstSubKey(); fontdata != NULL; fontdata = fontdata->GetNextKey())
++		for (KeyValues *fontdata = kv->GetFirstTrueSubKey(); fontdata != NULL; fontdata = fontdata->GetNextTrueSubKey())
+ 		{
+ 			// skip over fonts not meant for this resolution
+@@ -888,5 +916,5 @@ void CScheme::ReloadFontGlyphs()
+ 
+ 			// only grow this font if it doesn't have a resolution filter specified
+-			if ( ( !fontYResMin && !fontYResMax ) && m_FontAliases[i].m_bProportional )
++			if ( ( !fontYResMin && !fontYResMax ) && bProportional )
+ 			{
+ 				tall = g_Scheme.GetProportionalScaledValueEx( this, tall );
+@@ -897,8 +925,14 @@ void CScheme::ReloadFontGlyphs()
+ 			}
+ 
+-			// clip the font size so that fonts can't be too big
+-			if ( tall > 127 )
++			// clip the font size so that fonts can't be too big. Valve's game goes up to 255: the logo in its menu grows
++			// that far. Outline and shadow come on top, and a letter has to be lower than the 256 pixels of a texture page.
++			int nTallest = 255;
++			if ( flags & ISurface::FONTFLAG_OUTLINE )
++				nTallest -= 2;
++			if ( flags & ISurface::FONTFLAG_DROPSHADOW )
++				nTallest -= 1;
++			if ( tall > nTallest )
+ 			{
+-				tall = 127;
++				tall = nTallest;
+ 			}
+ 

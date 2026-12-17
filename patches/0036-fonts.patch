@@ -1,0 +1,580 @@
+diff --git a/common/vgui_surfacelib/linuxfont.h b/common/vgui_surfacelib/linuxfont.h
+--- a/common/vgui_surfacelib/linuxfont.h
++++ b/common/vgui_surfacelib/linuxfont.h
+@@ -29,5 +29,5 @@ public:
+ 
+ 	// creates the font from windows.  returns false if font does not exist in the OS.
+-	virtual bool CreateFromMemory(const char *windowsFontName, void *data, int size, int tall, int weight, int blur, int scanlines, int flags);
++	virtual bool CreateFromMemory(const char *windowsFontName, void *data, int size, int tall, int weight, int blur, int scanlines, int flags, bool bWindowsHeight = false);
+ 
+ 	// writes the char into the specified 32bpp texture
+@@ -84,5 +84,9 @@ public:
+ 
+ 	// Given a font name from windows, match it to the filename and return that.
+-	static char *GetFontFileName(const char *windowsFontName, int flags);
++	static char *GetFontFileName(const char *windowsFontName, int weight, int flags);
++
++	// Windows takes the bold file of a font from weight 612. From 551 to 611 it widens the regular letters, see m_iEmbolden
++	// (asked of Windows 11 for Verdana, Tahoma, Arial, Courier New and Trebuchet MS).
++	static bool TakesBoldFile(int weight) { return weight >= 612; }
+ 
+ 
+@@ -91,4 +95,5 @@ protected:
+ 	int m_iTall;
+ 	int m_iWeight;
++	int m_iEmbolden;	// pixels by which each letter of a regular face is made wider, see CreateFromMemory
+ 	int m_iFlags;
+ 	bool m_bAntiAliased;
+@@ -145,4 +150,9 @@ private:
+ 	static bool ExtendedKernedABCWidthsCacheLessFunc(const kerned_abc_cache_t &lhs, const kerned_abc_cache_t &rhs);
+ 
++	// a glyph that does not load with hinting is loaded without (linuxfont.cpp), and the
++	// characters this has been logged for (only wch is used; the widths cache's tree type)
++	FT_Error LoadWithoutHinting( wchar_t ch, FT_Int32 loadFlags, FT_Error error );
++	CUtlRBTree<abc_cache_t, unsigned short> m_LoggedLoadFailures;
++
+ 	bool m_faceValid;
+ 	FT_Face m_face;
+diff --git a/game/client/cstrike/cs_hud_chat.cpp b/game/client/cstrike/cs_hud_chat.cpp
+--- a/game/client/cstrike/cs_hud_chat.cpp
++++ b/game/client/cstrike/cs_hud_chat.cpp
+@@ -52,10 +52,8 @@ void CHudChatInputLine::ApplySchemeSettings(vgui::IScheme *pScheme)
+ 	BaseClass::ApplySchemeSettings(pScheme);
+ 
+-#ifndef OSX
+ 	vgui::HFont hFont = pScheme->GetFont( "ChatFont" );
+ 
+ 	m_pPrompt->SetFont( hFont );
+ 	m_pInput->SetFont( hFont );
+-#endif
+ 
+ 	m_pInput->SetFgColor( pScheme->GetColor( "Chat.TypingText", pScheme->GetColor( "Panel.FgColor", Color( 255, 255, 255, 255 ) ) ) );
+diff --git a/game/client/hud_basechat.cpp b/game/client/hud_basechat.cpp
+--- a/game/client/hud_basechat.cpp
++++ b/game/client/hud_basechat.cpp
+@@ -391,14 +391,4 @@ CBaseHudChatInputLine::CBaseHudChatInputLine( vgui::Panel *parent, char const *p
+ }
+ 
+-#ifdef OSX
+-// Use the same proportional font as the location label. The separate chat
+-// theme can have tiny glyphs even when its container is screen-sized.
+-static vgui::HFont HudChatFont()
+-{
+-	vgui::HScheme hud = g_pClientMode->GetViewport()->GetScheme();
+-	return vgui::scheme()->GetIScheme( hud )->GetFont( "ChatFont", true );
+-}
+-#endif
+-
+ void CBaseHudChatInputLine::ApplySchemeSettings(vgui::IScheme *pScheme)
+ {
+@@ -407,12 +397,8 @@ void CBaseHudChatInputLine::ApplySchemeSettings(vgui::IScheme *pScheme)
+ 
+ 	// FIXME:  Outline
+-#ifdef OSX
+-	hFont = HudChatFont();
+-#else
+ 	if( IsAndroid() )
+ 		hFont = pScheme->GetFont( "ChatFont", true );
+ 	else
+ 		hFont = pScheme->GetFont( "ChatFont" );
+-#endif
+ 
+ 	m_pPrompt->SetFont( hFont );
+@@ -617,12 +603,8 @@ void CHudChatHistory::ApplySchemeSettings( vgui::IScheme *pScheme )
+ 	BaseClass::ApplySchemeSettings( pScheme );
+ 
+-#ifdef OSX
+-	SetFont( HudChatFont() );
+-#else
+ 	if( IsAndroid() )
+ 		SetFont( pScheme->GetFont( "ChatFont", true ) );
+ 	else
+ 		SetFont( pScheme->GetFont( "ChatFont" ) );
+-#endif
+ 
+ 	SetAlpha( 255 );
+@@ -759,8 +741,4 @@ void CBaseHudChat::ApplySchemeSettings( vgui::IScheme *pScheme )
+ 	SetBgColor( Color ( cColor.r(), cColor.g(), cColor.b(), CHAT_HISTORY_ALPHA ) );
+ 
+-#ifdef OSX
+-	m_pFiltersButton->SetFont( HudChatFont() );
+-	m_pFiltersButton->SetTextInset( 0, 0 );
+-#endif
+ 	GetChatHistory()->SetVerticalScrollbar( false );
+ }
+diff --git a/vgui2/vgui_surfacelib/FontManager.cpp b/vgui2/vgui_surfacelib/FontManager.cpp
+--- a/vgui2/vgui_surfacelib/FontManager.cpp
++++ b/vgui2/vgui_surfacelib/FontManager.cpp
+@@ -10,4 +10,6 @@
+ #include "vgui_surfacelib/FontManager.h"
+ #include <vgui/ISurface.h>
++#include "tier1/utldict.h"
++#include "tier1/utlstring.h"
+ #include <tier0/dbg.h>
+ 
+@@ -315,11 +317,27 @@ font_t *CFontManager::CreateOrFindWin32Font(const char *windowsFontName, int tal
+ 		if( !pchFontData )
+ 		{
+-			// If we didn't find the font data in the font cache, then get the font filename...
+-			char *filename = CLinuxFont::GetFontFileName( windowsFontName, flags );
+-			if( filename )
++			// Not a font file of the game, so it comes from the system. Bold and italic are files of their own. Remember
++			// the file for each name and style, and keep the data by file, so a file that serves several is loaded once.
++			static CUtlDict< CUtlString, int > s_SystemFontFiles;
++			const bool bItalic = ( flags & vgui::ISurface::FONTFLAG_ITALIC ) != 0;
++			CUtlString strStyle( windowsFontName );
++			strStyle += CLinuxFont::TakesBoldFile( weight ) ? ( bItalic ? ":bolditalic" : ":bold" ) : ( bItalic ? ":italic" : ":regular" );
++
++			int iFile = s_SystemFontFiles.Find( strStyle.Get() );
++			if( iFile == s_SystemFontFiles.InvalidIndex() )
+ 			{
+-				// ... and try to add it to the font cache.
+-				pchFontData = m_pFontDataHelper( windowsFontName, memSize, filename );
+-				free( filename );
++				char *filename = CLinuxFont::GetFontFileName( windowsFontName, weight, flags );
++				if( filename )
++				{
++					iFile = s_SystemFontFiles.Insert( strStyle.Get(), CUtlString( filename ) );
++					free( filename );
++				}
++			}
++			if( iFile != s_SystemFontFiles.InvalidIndex() )
++			{
++				const char *filename = s_SystemFontFiles[ iFile ].Get();
++				pchFontData = m_pFontDataHelper( filename, memSize, NULL );
++				if( !pchFontData )
++					pchFontData = m_pFontDataHelper( filename, memSize, filename );
+ 			}
+ 		}
+@@ -328,5 +346,8 @@ font_t *CFontManager::CreateOrFindWin32Font(const char *windowsFontName, int tal
+ 		{
+ 			m_Win32Fonts[i] = new font_t();
+-			if (m_Win32Fonts[i]->CreateFromMemory( windowsFontName, pchFontData, memSize, tall, weight, blur, scanlines, flags))
++			// All fonts get the size Windows gives them, the game's own too. Only the font that stands in for all other
++			// languages keeps its size: its letters need the taller height.
++			const bool bWindowsHeight = V_stricmp( windowsFontName, GetForeignFallbackFontName() ) != 0;
++			if (m_Win32Fonts[i]->CreateFromMemory( windowsFontName, pchFontData, memSize, tall, weight, blur, scanlines, flags, bWindowsHeight))
+ 			{
+ 				// add to the list
+diff --git a/vgui2/vgui_surfacelib/linuxfont.cpp b/vgui2/vgui_surfacelib/linuxfont.cpp
+--- a/vgui2/vgui_surfacelib/linuxfont.cpp
++++ b/vgui2/vgui_surfacelib/linuxfont.cpp
+@@ -25,4 +25,5 @@
+ #endif
+ #include <freetype/ftbitmap.h>
++#include <freetype/tttables.h>
+ #include "materialsystem/imaterialsystem.h"
+ 
+@@ -54,5 +55,6 @@ CUtlRBTree< CLinuxFont::font_name_entry > CLinuxFont::m_FriendlyNameCache;
+ CLinuxFont::CLinuxFont() :
+ 	m_ExtendedABCWidthsCache(256, 0, &ExtendedABCWidthsCacheLessFunc),
+-	m_ExtendedKernedABCWidthsCache( 256, 0, &ExtendedKernedABCWidthsCacheLessFunc )
++	m_ExtendedKernedABCWidthsCache( 256, 0, &ExtendedKernedABCWidthsCacheLessFunc ),
++	m_LoggedLoadFailures( 0, 0, &ExtendedABCWidthsCacheLessFunc )
+ {
+ 	m_face = NULL;
+@@ -62,4 +64,5 @@ CLinuxFont::CLinuxFont() :
+ 	m_iHeightRequested = 0;
+ 	m_iWeight = 0;
++	m_iEmbolden = 0;
+ 	m_iFlags = 0;
+ 	m_iMaxCharWidth = 0;
+@@ -213,5 +216,96 @@ static FcPattern* FontMatch(const char* type, ...)
+ #endif
+ 
+-bool CLinuxFont::CreateFromMemory(const char *windowsFontName, void *data, int datasize, int tall, int weight, int blur, int scanlines, int flags)
++#if defined( OSX )
++//-----------------------------------------------------------------------------
++// Purpose: the size of the letters Windows takes for a height, and the line it gives them, in pixels.
++//  Checked against Windows 11 for the heights 8 to 60 of Verdana, Arial, Trebuchet MS, Courier New, Tahoma and Lucida
++//  Console, regular and bold: every size of the letters, and every line but Tahoma's at 38, one pixel less there.
++//-----------------------------------------------------------------------------
++static int WindowsLetterSize( FT_Face face, const TT_OS2 *pOS2, const char *windowsFontName, int nHeight, int &nAscent, int &nLine )
++{
++	int nUp = pOS2->usWinAscent, nDown = pOS2->usWinDescent, nUnits = face->units_per_EM;
++	// macOS has no Lucida Console. The font that stands in for it, Menlo, has letters of the same width, but a line 1.16
++	// times as high. These are the numbers of Lucida Console.
++	const bool bLucidaConsole = !Q_stricmp( windowsFontName, "Lucida Console" );
++	if ( bLucidaConsole )
++	{
++		nUp = 1616;
++		nDown = 432;
++		nUnits = 2048;
++	}
++
++	// The largest letters whose line fits
++	int nSize = 1;
++	while ( nSize < nHeight * 2 )
++	{
++		const FT_Fixed scale = FT_DivFix( INT_2FIXED6( nSize + 1 ), nUnits );
++		if ( FIXED6_2INT( FT_MulFix( nUp, scale ) + FT_MulFix( nDown, scale ) ) > nHeight )
++			break;
++		++nSize;
++	}
++	nLine = nHeight;
++	nAscent = ( 2 * (int64)nHeight * nUp + nUp + nDown ) / ( 2 * ( (int64)nUp + nDown ) );
++
++	// A font can list the line for every size of its letters, in its VDMX table. Measured on Windows 11: of 99 font families
++	// with a list marked 1 for square pixels, 94 get the sizes of that list at every height. Tahoma's is marked 0, and
++	// Windows does not follow it. So this takes lists marked 1, and only whole ones. A rule from measuring, not from Windows.
++	FT_ULong nBytes = 0;
++	const FT_ULong nMaxBytes = 0xFFFF + 4 + 6 * 0xFFFF;	// the end of the last list that can be
++	if ( bLucidaConsole ||
++		 FT_Load_Sfnt_Table( face, FT_MAKE_TAG( 'V', 'D', 'M', 'X' ), 0, NULL, &nBytes ) || nBytes < 6 || nBytes > nMaxBytes )
++		return nSize;
++	CUtlVector< FT_Byte > table;
++	table.SetCount( nBytes );
++	if ( FT_Load_Sfnt_Table( face, FT_MAKE_TAG( 'V', 'D', 'M', 'X' ), 0, table.Base(), &nBytes ) )
++		return nSize;
++	const FT_Byte *b = table.Base();
++#define VDMX_U16( at ) ( b[ at ] * 256 + b[ ( at ) + 1 ] )
++	const FT_ULong nRatios = VDMX_U16( 4 );
++	FT_ULong nGroup = 0;
++	for ( FT_ULong i = 0; i < nRatios && 6 + 6 * nRatios <= nBytes; i++ )
++	{
++		// mark, width, lowest and highest height: the list for pixels as wide as high
++		const FT_Byte *r = b + 6 + 4 * i;
++		if ( r[0] == 1 && r[1] && r[1] >= r[2] && r[1] <= r[3] )
++		{
++			nGroup = VDMX_U16( 6 + 4 * nRatios + 2 * i );
++			break;
++		}
++	}
++	if ( nGroup < 6 + 6 * nRatios || nGroup + 4 > nBytes )
++		return nSize;
++	const FT_ULong nRecords = VDMX_U16( nGroup );
++	if ( !nRecords || nGroup + 4 + 6 * nRecords > nBytes )
++		return nSize;
++
++	// The first size with exactly this line, or else the one before the first with a higher line
++	const int nFirst = VDMX_U16( nGroup + 4 );
++	int nFound = -1, nHigher = -1;
++	for ( FT_ULong i = 0; i < nRecords; i++ )
++	{
++		const FT_ULong at = nGroup + 4 + 6 * i;
++		const int nThis = (short)VDMX_U16( at + 2 ) - (short)VDMX_U16( at + 4 );
++		if ( !nFirst || VDMX_U16( at ) != nFirst + (int)i || nThis <= 0 )
++			return nSize;
++		if ( nThis == nHeight && nFound < 0 )
++			nFound = i;
++		else if ( nThis > nHeight && nHigher < 0 )
++			nHigher = i;
++	}
++	if ( nFound < 0 && nHigher < 0 )
++		return nSize;	// higher than the list goes
++	if ( nFound < 0 )
++		nFound = nHigher - 1;
++	if ( nFound < 0 )
++		return MAX( 1, MIN( nSize, nFirst - 1 ) );	// lower than the list goes
++	const FT_ULong at = nGroup + 4 + 6 * nFound;
++	nAscent = (short)VDMX_U16( at + 2 );
++	nLine = nAscent - (short)VDMX_U16( at + 4 );
++	return nFirst + nFound;
++#undef VDMX_U16
++}
++#endif
++
++bool CLinuxFont::CreateFromMemory(const char *windowsFontName, void *data, int datasize, int tall, int weight, int blur, int scanlines, int flags, bool bWindowsHeight)
+ {
+ 	// setup font properties
+@@ -272,4 +366,24 @@ bool CLinuxFont::CreateFromMemory(const char *windowsFontName, void *data, int d
+ 	int IncAmount = -1;
+ 
++	// Windows makes letters bold itself, one pixel wider at any size, above weight 550 when the file is not a bold one.
++	m_iEmbolden = ( bWindowsHeight && weight > 550 && !( m_face->style_flags & FT_STYLE_FLAG_BOLD ) ) ? 1 : 0;
++
++	// Windows takes the height of a font from its OS/2 table. The box around all characters is taller in the fonts of
++	// macOS, which made their text too small. The font manager says which fonts this is for.
++	const TT_OS2 *pOS2 = NULL;
++#if defined( OSX )
++	if ( bWindowsHeight && FT_IS_SCALABLE( m_face ) )
++		pOS2 = ( const TT_OS2 * )FT_Get_Sfnt_Table( m_face, ft_sfnt_os2 );
++	if ( pOS2 && ( pOS2->version == 0xFFFF || !pOS2->usWinAscent || !pOS2->usWinDescent ) )
++		pOS2 = NULL;
++
++	int nWindowsAscent = 0, nWindowsLine = 0;
++	if ( pOS2 )
++	{
++		// Windows puts outline and shadow outside this height.
++		m_iHeightRequested = WindowsLetterSize( m_face, pOS2, windowsFontName, MAX( 1, m_iTall ), nWindowsAscent, nWindowsLine );
++	}
++#endif
++
+ 	for ( ;; )
+ 	{
+@@ -280,4 +394,5 @@ bool CLinuxFont::CreateFromMemory(const char *windowsFontName, void *data, int d
+ 		{
+ 			SetPixelSizesFailed = true;
++			pOS2 = NULL;	// keep the old rule, also for the cell below
+ 
+ 			// If FT_Set_Pixel_Sizes fails, it should be because we've got a fixed-size font.
+@@ -336,4 +451,17 @@ bool CLinuxFont::CreateFromMemory(const char *windowsFontName, void *data, int d
+ 			//$ ascender = FT_MulFix( m_face->bbox.yMax, m_face->size->metrics.y_scale );
+ 			descender = FT_MulFix( m_face->bbox.yMin, m_face->size->metrics.y_scale );
++#ifdef OSX
++			// Windows sizes a font so that its OS/2 winAscent + winDescent fill the requested height.
++			// A font with no glyph below the baseline has its box bottom above it, so the cell here had
++			// no descent and the search below made the font larger than on Windows: Counter-Strike:
++			// Source's kill-notice and ammo icons (csd.ttf) 1.4 times, so each notice ran into the next,
++			// and its cs.ttf icons 1.17 times. For such a font take the descent Windows uses. A font
++			// with any glyph reaching the baseline or below keeps its size.
++			if ( descender > 0 )
++			{
++				const TT_OS2 *pIconOS2 = ( const TT_OS2 * )FT_Get_Sfnt_Table( m_face, FT_SFNT_OS2 );
++				descender = pIconOS2 ? -FT_MulFix( pIconOS2->usWinDescent, m_face->size->metrics.y_scale ) : 0;
++			}
++#endif
+ 
+ 			// Metrics ascent and descent
+@@ -370,7 +498,15 @@ bool CLinuxFont::CreateFromMemory(const char *windowsFontName, void *data, int d
+ 		}
+ 
++#if defined( OSX )
++		if ( pOS2 && !SetPixelSizesFailed )
++		{
++			ascender = INT_2FIXED6( nWindowsAscent );
++			descender = ascender - INT_2FIXED6( nWindowsLine );
++		}
++#endif
++
+ 		m_iAscent = FIXED6_2INT( ascender );
+ 
+-		m_iMaxCharWidth = FIXED6_2INT( m_face->size->metrics.max_advance );
++		m_iMaxCharWidth = FIXED6_2INT( m_face->size->metrics.max_advance ) + m_iEmbolden;
+ 
+ 		const int fxpHeight = ascender + -descender + INT_2FIXED6( m_iDropShadowOffset + 2 * m_iOutlineSize );
+@@ -378,5 +514,5 @@ bool CLinuxFont::CreateFromMemory(const char *windowsFontName, void *data, int d
+ 
+ 		// If we're exact or we got too small, bail.
+-		if ( SetPixelSizesFailed || ( m_iHeight == m_iTall ) || ( m_iHeight < 7 ) || ( m_iHeightRequested <= 1 ) )
++		if ( SetPixelSizesFailed || pOS2 || ( m_iHeight == m_iTall ) || ( m_iHeight < 7 ) || ( m_iHeightRequested <= 1 ) )
+ 			break;
+ 
+@@ -404,4 +540,37 @@ bool CLinuxFont::CreateFromMemory(const char *windowsFontName, void *data, int d
+ 	}
+ 
++	if ( pOS2 )
++	{
++		// Some letters reach a little over that height, accents above all. Make room, so that nothing is cut off.
++		// Characters after 0xFF normally come from another font, see CFontManager::SetFontGlyphSet.
++		const int nExtra = m_iDropShadowOffset + 2 * m_iOutlineSize;
++		const int nWindowsBelow = m_iHeight - nExtra - m_iAscent, nTallest = MAX( m_iHeight, 255 );
++		int nAbove = m_iAscent, nBelow = nWindowsBelow;
++		for ( int ch = 0x21; ch <= 0xFF; ch++ )
++		{
++			const int nGlyph = FT_Get_Char_Index( m_face, ch );
++			if ( !nGlyph )
++				continue;
++			// A glyph that does not load with hinting is drawn without it, see LoadWithoutHinting.
++			if ( FT_Load_Glyph( m_face, nGlyph, FT_LOAD_FLAGS ) && FT_Load_Glyph( m_face, nGlyph, FT_LOAD_FLAGS | FT_LOAD_NO_HINTING ) )
++				continue;
++
++			const FT_Glyph_Metrics &metrics = m_face->glyph->metrics;
++			nAbove = MAX( nAbove, (int)( ( metrics.horiBearingY + 63 ) >> 6 ) );
++			nBelow = MAX( nBelow, (int)( ( metrics.height - metrics.horiBearingY + 63 ) >> 6 ) );
++		}
++		// The textures for letters are 256 pixels high and take only what is lower (CFontTextureCache::ComputePageType). So the
++		// largest fonts get less room or none, and what reaches over is cut, below first. Never less than Windows' line.
++		const int nOver = nAbove + nBelow + nExtra - nTallest;
++		if ( nOver > 0 )
++		{
++			const int nCut = MIN( nOver, nBelow - nWindowsBelow );
++			nBelow -= nCut;
++			nAbove -= nOver - nCut;
++		}
++		m_iAscent = nAbove;
++		m_iHeight = nAbove + nBelow + nExtra;
++	}
++
+ 	m_faceValid = true;
+ 	return true;
+@@ -499,24 +668,49 @@ char *TryFindFont(const char *winFontName, bool bBold, int italic)
+ // Purpose: Given a font name from windows, match it to the filename and return that.
+ //-----------------------------------------------------------------------------
+-char *CLinuxFont::GetFontFileName( const char *windowsFontName, int flags )
++char *CLinuxFont::GetFontFileName( const char *windowsFontName, int weight, int flags )
+ {
+-	bool bBold = false;
++	bool bBold = TakesBoldFile( weight );
++	bool bItalic = ( flags & vgui::ISurface::FONTFLAG_ITALIC ) != 0;
+ 	const char *pchFontName = windowsFontName;
+ 
++#if !defined( OSX )
++	// macOS comes with Tahoma.
+ 	if ( !Q_stricmp( pchFontName, "Tahoma" ) )
+ 		pchFontName = "Bitstream Vera Sans";
+-	else if ( !Q_stricmp( pchFontName, "Arial Black" ) || Q_stristr( pchFontName, "bold" ) )
++	else
++#endif
++	if ( !Q_stricmp( pchFontName, "Arial Black" ) || Q_stristr( pchFontName, "bold" ) )
+ 		bBold = true;
+ 
+ #if !HAVE_FC
+-	char *filename = TryFindFont( windowsFontName, bBold, flags & vgui::ISurface::FONTFLAG_ITALIC );
++	char *filename = TryFindFont( windowsFontName, bBold, bItalic );
+ 	if( !filename ) return NULL;
+ 	Msg("Found font: %s\n", filename);
+ 	return strdup( filename );
+ #else
+-	const int italic = ( flags & vgui::ISurface::FONTFLAG_ITALIC ) ? FC_SLANT_ITALIC : FC_SLANT_ROMAN;
++	// "Verdana Bold" is the font Verdana in bold, and fontconfig knows it only that way.
++	char szFamily[256];
++	Q_strncpy( szFamily, pchFontName, sizeof( szFamily ) );
++	for ( ;; )
++	{
++		const int nLen = Q_strlen( szFamily );
++		if ( nLen > 5 && !Q_stricmp( szFamily + nLen - 5, " Bold" ) )
++		{
++			bBold = true;
++			szFamily[ nLen - 5 ] = 0;
++		}
++		else if ( nLen > 7 && !Q_stricmp( szFamily + nLen - 7, " Italic" ) )
++		{
++			bItalic = true;
++			szFamily[ nLen - 7 ] = 0;
++		}
++		else
++			break;
++	}
++
++	const int italic = bItalic ? FC_SLANT_ITALIC : FC_SLANT_ROMAN;
+ 
+ 	const int nFcWeight = bBold ? FC_WEIGHT_BOLD : FC_WEIGHT_NORMAL;
+-	FcPattern *match = FontMatch( FC_FAMILY, FcTypeString, pchFontName,
++	FcPattern *match = FontMatch( FC_FAMILY, FcTypeString, szFamily,
+ 								  FC_WEIGHT, FcTypeInteger, nFcWeight,
+ 								  FC_SLANT, FcTypeInteger, italic,
+@@ -549,4 +743,28 @@ char *CLinuxFont::GetFontFileName( const char *windowsFontName, int flags )
+ }
+ 
++//-----------------------------------------------------------------------------
++// called after ch failed to load with loadFlags (error). Loads the same glyph again with the
++// same flags and hinting off, and returns that error. On macOS every character above U+00FF comes from
++// Helvetica (FontManager.cpp, GetForeignFallbackFontName), whose hinting instructions divide by zero at
++// 7 pixels and below (error 0x85) for every glyph; GetKernedCharWidth ended the game on it. Unhinted,
++// the glyph has its outline and widths. The three functions below all fall back the same way, so the
++// width and the picture of a character agree. If this load fails too, the last resort is width zero
++// and no picture. Logged once per character and font.
++//-----------------------------------------------------------------------------
++FT_Error CLinuxFont::LoadWithoutHinting( wchar_t ch, FT_Int32 loadFlags, FT_Error error )
++{
++	FT_UInt glyph_index = FT_Get_Char_Index( m_face, ch );
++	FT_Error retry = FT_Load_Glyph( m_face, glyph_index, loadFlags | FT_LOAD_NO_HINTING );
++	abc_cache_t logged = { ch };
++	if ( !m_LoggedLoadFailures.IsValidIndex( m_LoggedLoadFailures.Find( logged ) ) )
++	{
++		m_LoggedLoadFailures.Insert( logged );
++		Msg( "Font %s, %d px: ch:%x glyph_index:%u does not load with hinting, error:%x; without hinting, error:%x%s\n",
++			 m_szName.String(), m_iHeightRequested, (int)ch, glyph_index, error, retry,
++			 retry ? " (last resort: width 0, no picture)" : "" );
++	}
++	return retry;
++}
++
+ //-----------------------------------------------------------------------------
+ // Purpose: writes the char into the specified 32bpp texture
+@@ -562,13 +780,15 @@ void CLinuxFont::GetCharRGBA( wchar_t ch, int rgbaWide, int rgbaTall, unsigned c
+ 	}
+ 	
++	bool bUnhinted = false; // the slot holds the glyph LoadWithoutHinting rendered
+ 	FT_Error error = FT_Load_Char( m_face, ch, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL ); 
+ 	if ( error )
+ 	{
+-		Msg( "Error in FT_Load_Char: ch:%x error:%x\n", (int)ch, error );
+-		return;
++		if ( LoadWithoutHinting( ch, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL, error ) )
++			return; // the last resort, no picture
++		bUnhinted = true;
+ 	}
+ 
+ 	int glyph_index = FT_Get_Char_Index( m_face, ch );
+-	error = FT_Load_Glyph( m_face, glyph_index, FT_LOAD_RENDER | FT_LOAD_FLAGS );
++	error = bUnhinted ? 0 : FT_Load_Glyph( m_face, glyph_index, FT_LOAD_RENDER | FT_LOAD_FLAGS );
+ 	if ( error )
+ 	{
+@@ -607,5 +827,5 @@ void CLinuxFont::GetCharRGBA( wchar_t ch, int rgbaWide, int rgbaTall, unsigned c
+ 	{
+ 		uint32 alpha_scale = 1;
+-		int Width = MIN( rgbaWide, bitmap.width );
++		int Width = MIN( rgbaWide, (int)bitmap.width + m_iEmbolden );
+ 		unsigned char *rgba = prgba + ( nSkipRows * rgbaWide * 4 );
+ 
+@@ -624,10 +844,13 @@ void CLinuxFont::GetCharRGBA( wchar_t ch, int rgbaWide, int rgbaTall, unsigned c
+ 
+ 		/* now draw to our target surface */
+-		for ( int y = yBitmapStart; y < MIN( bitmap.rows, rgbaTall - nSkipRows ); y++ )
++		for ( int y = yBitmapStart; y < MIN( (int)bitmap.rows, yBitmapStart + rgbaTall - nSkipRows ); y++ )
+ 		{
+ 			for ( int x = 0; x < Width; x++ )
+ 			{
+ 				int rgbaOffset = 4 * ( x + m_iBlur ); // +(rgbaTall-y-1)*rgbaWide*4
+-				uint32 alpha = Min( 255U, alpha_scale * bitmap.buffer[ x + y * bitmap.pitch ] );
++				uint32 alpha = ( x < (int)bitmap.width ) ? alpha_scale * bitmap.buffer[ x + y * bitmap.pitch ] : 0;
++				if ( m_iEmbolden && x > 0 )
++					alpha += alpha_scale * bitmap.buffer[ x - 1 + y * bitmap.pitch ];
++				alpha = Min( 255U, alpha );
+ 
+ 				rgba[ rgbaOffset + 0 ] =  255;
+@@ -697,11 +920,15 @@ void CLinuxFont::GetKernedCharWidth( wchar_t ch, wchar_t chBefore, wchar_t chAft
+ 	/* load glyph image into the slot (erase previous one) */
+ 	int error = FT_Load_Glyph( m_face, glyph_index, FT_LOAD_DEFAULT | FT_LOAD_FLAGS );
+-	if ( error )
++	if ( error && LoadWithoutHinting( ch, FT_LOAD_DEFAULT | FT_LOAD_FLAGS, error ) )
+ 	{
+-		Error( "Error in FL_Load_Glyph: glyph_index:%d ch:%x error:%x\n", glyph_index, (int)ch, error );
++		// not even without hinting. The last resort: width 0, as GetCharABCWidths gives, and no
++		// picture from GetCharRGBA. This used to be Error(), which ends the game.
++		finder.abc.wide = wide = 0;
++		m_ExtendedKernedABCWidthsCache.Insert( finder );
++		return;
+ 	}
+ 	 
+ 	FT_GlyphSlot slot = m_face->glyph;
+-	iFxpPenX += slot->advance.x;
++	iFxpPenX += slot->advance.x + INT_2FIXED6( m_iEmbolden );
+ 	 
+ 	if ( FIXED6_2INT(iFxpPenX) > wide )
+@@ -736,8 +963,15 @@ void CLinuxFont::GetCharABCWidths(int ch, int &a, int &b, int &c)
+ 
+ 	FT_Error error = FT_Load_Char( m_face, ch, 0 ); 
++	bool bUnhinted = false; // loaded without hinting (LoadWithoutHinting)
+ 	if ( error )
+ 	{
+-		Msg( "Error in FT_Load_Char: ch:%x error:%x\n", ch, error );
+-		return;
++		if ( LoadWithoutHinting( ch, 0, error ) )
++		{
++			// not even without hinting. The last resort: width 0, kept so it isn't loaded again
++			finder.abc.a = finder.abc.b = finder.abc.c = 0;
++			m_ExtendedABCWidthsCache.Insert( finder );
++			return;
++		}
++		bUnhinted = true;
+ 	}
+ 
+@@ -746,4 +980,14 @@ void CLinuxFont::GetCharABCWidths(int ch, int &a, int &b, int &c)
+ 	// horiAdvance: Advance width for horizontal layout.
+ 	FT_Glyph_Metrics metrics = m_face->glyph->metrics;
++	if ( bUnhinted )
++	{
++		// whole pixels, as FreeType makes the metrics of a hinted glyph: the left edge down, the
++		// right edge up, the advance rounded. Then b is the width of the unhinted picture (GetCharRGBA) and
++		// a + b + c the advance GetKernedCharWidth gives.
++		const FT_Pos right = ( metrics.horiBearingX + metrics.width + 63 ) & -64;
++		metrics.horiBearingX &= -64;
++		metrics.width = right - metrics.horiBearingX;
++		metrics.horiAdvance = ( metrics.horiAdvance + 32 ) & -64;
++	}
+ 
+ 	finder.abc.a = metrics.horiBearingX / 64 - m_iBlur - m_iOutlineSize;
+@@ -751,4 +995,10 @@ void CLinuxFont::GetCharABCWidths(int ch, int &a, int &b, int &c)
+ 	finder.abc.c = ( metrics.horiAdvance  - metrics.horiBearingX - metrics.width ) / 64 - m_iBlur - m_iDropShadowOffset - m_iOutlineSize;
+ 
++	// A space has no picture to make wider, only its step.
++	if ( metrics.width )
++		finder.abc.b += m_iEmbolden;
++	else
++		finder.abc.c += m_iEmbolden;
++
+ 	m_ExtendedABCWidthsCache.Insert( finder );
+ 
