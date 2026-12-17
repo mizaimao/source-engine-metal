@@ -1,17 +1,27 @@
 # source-engine-metal
 
-An experimental Metal backend for [nillerusr/source-engine](https://github.com/nillerusr/source-engine) on Apple silicon. The build has separate targets for **Counter-Strike: Source** and **Half-Life 2**. You supply the game content. See [Build and run](#building) and [the graphics controls and checks](games/README.md).
+A native Metal renderer for **Counter-Strike: Source** and the **Half-Life 2 base game** on Apple silicon Macs. It builds on [nillerusr/source-engine](https://github.com/nillerusr/source-engine). You'll need your own game files. [Build and run](#building) · [Graphics settings and test coverage](games/README.md)
 
-| Game | What this update adds | Shader variants | Pipelines |
-|---|---|---:|---:|
-| Counter-Strike: Source | Two fog modes, corrected lighting and a revised Advanced Video menu | 2,130 per mode | 1,680 per mode |
-| Half-Life 2 | A separate experimental target with HDR fog, reflections, FOV controls and its own shader set | 6,397 | 8,336 |
+## Supported games
 
-Both targets support filtering up to 16×, optional Valve AA or FXAA, bloom and a 60 or 120 FPS cap. The default is 120 FPS with AA and motion blur off. The performance figures below are from **earlier CS:S builds**. They do not measure the new settings or Half-Life 2.
+| Game | Build | Launch | Shader variants | Pipelines |
+|---|---|---|---:|---:|
+| Counter-Strike: Source | `./build.sh cstrike` | `./run.sh cstrike` | 2,130 per fog mode | 1,680 per mode |
+| Half-Life 2 (base game) | `./build.sh hl2` | `./run.sh hl2` | 6,397 | 8,336 |
+
+**Half-Life 2** has its own shader set, HDR fog, reflections and field-of-view controls. New profiles start at 90° and the menu marks the original 75°. The shader lists cover all 1,475 distinct pipeline combinations recorded across 69 campaign maps. Support is experimental. A full playthrough remains unverified.
+
+**Counter-Strike: Source** adds a choice between distance fog and Classic fog, lighting fixes and updated Advanced Video controls. The target is intended for local play.
+
+Both games support up to 16× anisotropic filtering, Valve AA or FXAA, bloom and a 60 or 120 FPS cap. The defaults are 120 FPS, AA off and motion blur off. Episode One, Episode Two, Lost Coast and Portal are outside the current release.
 
 I share this work as is and may occasionally push updates for my own use. Issues and pull requests are closed. I grant no additional licence or rights beyond the applicable upstream terms. This project is for noncommercial use. The existing terms for third-party files are listed under **Licence**.
 
 [Renderer experiments and results](measurements/README.md) · [Early tests](measurements/history.md) · [100 follow-up trials](measurements/trials.md)
+
+## Earlier CS:S measurements
+
+The results below cover earlier CS:S builds. They do not measure the current settings or Half-Life 2.
 
 **E162** drew the round-end avatar glow
 and MVP star with fewer full-screen buffer operations. On the M5 Air
@@ -80,15 +90,12 @@ external 60 Hz display paired OpenGL with E22. Whole-Mac power fell from
 On Apple silicon, OpenGL runs on top of Metal (the game reports `2.1 Metal`). The engine reaches
 OpenGL through ToGL, its layer that turns Direct3D 9 calls into OpenGL calls. This repo adds a
 second backend to ToGL that turns the same Direct3D 9 calls into Metal (`togl/metal`), and a
-set of hand-ported Metal shaders for the tested CS:S workloads (`shaders/`). The engine uses
+set of hand-ported Metal shaders (`shaders/` and `games/hl2/shaders/`). The engine uses
 Metal only when started with `-metal`; otherwise it runs on OpenGL.
 
 E91 also fixes SDL3 menu shortcuts, HUD text scaling and crouch animation.
 
-The renderer and settings were developed with CS:S and Half-Life 2.
-Half-Life 2 remains experimental. The Episodes, Portal and other games
-have no build target here. The [validation notes](games/README.md) describe
-which parts were checked independently of a packaged game.
+The [validation notes](games/README.md) describe what was checked in packaged games and what was checked against this source distribution.
 
 Apple silicon macOS only. Some earlier patches also affect OpenGL, including
 Retina fullscreen, high-DPI menus, frame limiting and SDL3.

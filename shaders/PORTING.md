@@ -10,4 +10,7 @@ define the vertex layout, constants, sampler conversions and feature flags.
 
 `tools/precompile.py` expands the program combinations from `precompile-list.txt`. The
 renderer reads their libraries from `compiled/`. The vertex stage disables fast math and the
-pixel stage enables it. The warm and pipeline lists describe combinations seen in CS:S.
+pixel stage enables it. The root lists are for CS:S. The HL2 build overlays its own programs and
+lists from `games/hl2/shaders/`. The empty HL2 warm list is intentional.
+Both games use the distance fog patch, except in the CS:S Classic shader folder.
+Use `tools/prepare-shaders.py` to assemble the inputs before compiling.
