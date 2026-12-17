@@ -1,6 +1,24 @@
 # source-engine-metal
 
-A native Metal renderer for **Counter-Strike: Source** and the **Half-Life 2 base game** on Apple silicon Macs. It builds on [nillerusr/source-engine](https://github.com/nillerusr/source-engine). You'll need your own game files. [Build and run](#building) · [Graphics settings and test coverage](games/README.md)
+A native Metal renderer for **Counter-Strike: Source** and **Half-Life 2 (base game)** on Apple silicon Macs. Based on [nillerusr/source-engine](https://github.com/nillerusr/source-engine). You'll need your own game files.
+
+[Supported games](#supported-games) · [Build and run](#building) · [Graphics settings and test coverage](games/README.md)
+
+## Performance
+
+On an M5 MacBook Air, Metal E162 presented **119.64 fps at 4K** in Counter-Strike: Source. The GPU averaged **1.27 W** on Dust II, about one seventh of the earlier OpenGL reading.
+
+| M5 MacBook Air, Dust II | OpenGL | Metal E162 |
+|:---|---:|---:|
+| GPU power | 8.70 W | **1.27 W** |
+| GPU time per target frame | 6.29 ms | **5.24 ms** |
+| Whole Mac power | 30.2 W | **10.20 W** |
+
+These results apply to **earlier CS:S builds**. Half-Life 2 and the current CS:S settings have separate test coverage.
+
+Both sessions used the same 3840 × 2160 replay on a 120 Hz external display with a 120 fps cap and vsync off. OpenGL ran three times and Metal E162 ran four times in a later session. Each power sample lasted 30 seconds. The sessions were separate, so other factors may account for part of the whole-Mac difference. GPU time per target frame is GPU time per second divided by 120.
+
+[Dust II results](measurements/README.md#e162-on-dust-ii-december-14) · [Renderer experiments](measurements/README.md) · [Early tests](measurements/history.md) · [100 follow-up trials](measurements/trials.md)
 
 ## Supported games
 
@@ -17,11 +35,7 @@ Both games support up to 16× anisotropic filtering, Valve AA or FXAA, bloom and
 
 I share this work as is and may occasionally push updates for my own use. Issues and pull requests are closed. I grant no additional licence or rights beyond the applicable upstream terms. This project is for noncommercial use. The existing terms for third-party files are listed under **Licence**.
 
-[Renderer experiments and results](measurements/README.md) · [Early tests](measurements/history.md) · [100 follow-up trials](measurements/trials.md)
-
-## Earlier CS:S measurements
-
-The results below cover earlier CS:S builds. They do not measure the current settings or Half-Life 2.
+## How the renderer evolved
 
 **E162** drew the round-end avatar glow
 and MVP star with fewer full-screen buffer operations. On the M5 Air
@@ -29,34 +43,11 @@ the ten seconds containing the card used **0.84 W less** than E91.
 The saving depends on how often the card appears.
 [Inferno power, latency and image checks](measurements/README.md#e162-on-inferno)
 
-## OpenGL vs. Metal E162 on Dust II
-
-On the M5 MacBook Air, E162 presented **119.64 fps at 4K** while the GPU averaged
-**1.27 W**, about one seventh of the earlier OpenGL reading.
-
-| M5 MacBook Air, Dust II | OpenGL | Metal E162 |
-|:---|---:|---:|
-| GPU power | 8.70 W | **1.27 W** |
-| GPU time per target frame | 6.29 ms | **5.24 ms** |
-| Whole Mac power | 30.2 W | **10.20 W** |
-
-Both sessions used the same Dust II replay at 3840 × 2160 on a 120 Hz external
-display, with a 120 fps cap and vsync off. GPU time per target frame is the
-game's GPU time per second divided by 120.
-
-**These were separate tests.** OpenGL ran three times in the earlier E22 session and
-E162 ran four times on December 14. Each power sample lasted 30 seconds.
-Readings also vary from one session to the next, so the whole-Mac difference
-cannot be attributed to the renderer alone.
-[E162 on Dust II](measurements/README.md#e162-on-dust-ii-december-14)
-
 I also played matches with 12 bots on my M5 MacBook Air (10-core GPU).
 The whole Mac drew **9.5–12 W** on most maps. The most demanding map so far
 was `cs_militia`, where the Air sometimes drew **about 2 W more**. The
 fanless Air felt a little warmer, but I saw no thermal throttling. Heat was
 never an issue on my actively cooled M1 Max.
-
-## How the renderer evolved
 
 | Version | What changed | Measured result |
 |:---|:---|:---|
@@ -79,10 +70,10 @@ external 60 Hz display paired OpenGL with E22. Whole-Mac power fell from
 - In an earlier six-frame 4K comparison, 99.48% of Metal pixels
   matched OpenGL exactly. 607 pixels differ by more than one level of 255 and 57 by more than
   eight, the largest by 137. Two OpenGL runs of the same frames match each other exactly.
-- de_port: the water close to the camera is darker than with OpenGL. Both renderers store the
+- On `de_port`, the water close to the camera is darker than with OpenGL. Both renderers store the
   same colours in the refraction texture, and the texture asks for sRGB decoding. Metal decodes
-  it; Apple's OpenGL, at that draw, does not. Why OpenGL skips it is not found.
-- Frame pacing: on some displays, for a few seconds at a time, finished frames wait in line for
+  it. Apple's OpenGL skips that step for this draw. The reason is still unknown.
+- On some displays, for a few seconds at a time, finished frames wait in line for
   the display, which adds 2 to 3 ms of latency in that stretch.
 
 ## Scope
