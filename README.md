@@ -1,24 +1,51 @@
 # source-engine-metal
 
-A native Metal renderer for **Counter-Strike: Source** and **Half-Life 2 (base game)** on Apple silicon Macs. Based on [nillerusr/source-engine](https://github.com/nillerusr/source-engine). You'll need your own game files.
+A native Metal renderer for **Counter-Strike: Source** and **Half-Life 2 (base game)** on Apple silicon Macs. Built on [nillerusr/source-engine](https://github.com/nillerusr/source-engine). You'll need your own game files.
 
-[Supported games](#supported-games) · [Build and run](#building) · [Graphics settings and test coverage](games/README.md)
+[Performance](#performance) · [Features](#features) · [Supported games](#supported-games) · [Renderer history](#how-the-renderer-evolved) · [Build and run](#building)
 
 ## Performance
 
-On an M5 MacBook Air, Metal E162 presented **119.64 fps at 4K** in Counter-Strike: Source. The GPU averaged **1.27 W** on Dust II, about one seventh of the earlier OpenGL reading.
+### M5 MacBook Air at 4K
 
-| M5 MacBook Air, Dust II | OpenGL | Metal E162 |
-|:---|---:|---:|
-| GPU power | 8.70 W | **1.27 W** |
-| GPU time per target frame | 6.29 ms | **5.24 ms** |
-| Whole Mac power | 30.2 W | **10.20 W** |
+CS:S presented **119.6 frames/s** on Dust II and Inferno. Half-Life 2 had a median of **120 frames/s** across ten-second intervals in each play session. Its full-session averages include loading and stalls.
 
-These results apply to **earlier CS:S builds**. Half-Life 2 and the current CS:S settings have separate test coverage.
+| Metal at 3840 × 2160 | Presented/s | Frame start to presentation | GPU power | Whole Mac |
+|:---|---:|---:|---:|---:|
+| CS:S · Dust II | 119.64 | 8.28 ms | 1.27 W | 10.20 W |
+| CS:S · Inferno | 119.57 | 9.05 ms | 1.55 W | 10.45 W |
+| Half-Life 2 · play session 1 | 104.9 | 9.5 ms | Unmeasured | Unmeasured |
+| Half-Life 2 · play session 2 | 115.4 | 8.5 ms | Unmeasured | Unmeasured |
 
-Both sessions used the same 3840 × 2160 replay on a 120 Hz external display with a 120 fps cap and vsync off. OpenGL ran three times and Metal E162 ran four times in a later session. Each power sample lasted 30 seconds. The sessions were separate, so other factors may account for part of the whole-Mac difference. GPU time per target frame is GPU time per second divided by 120.
+CS:S used four 30-second samples per map on E162. The Half-Life 2 sessions predate the expanded shader lists. The delay ends at Metal's presentation timestamp and excludes input sampling and physical display scanout.
 
-[Dust II results](measurements/README.md#e162-on-dust-ii-december-14) · [Renderer experiments](measurements/README.md) · [Early tests](measurements/history.md) · [100 follow-up trials](measurements/trials.md)
+### OpenGL vs. Metal
+
+| Test | Renderer | GPU time per target frame | GPU power | Whole Mac |
+|:---|:---|---:|---:|---:|
+| CS:S · M5 Air · Dust II | OpenGL | 6.29 ms | 8.70 W | 30.2 W |
+| CS:S · M5 Air · Dust II | Metal E22 | 4.62 ms | 1.38 W | 14.3 W |
+| CS:S · M5 Air · Dust II | Metal E162 | 5.24 ms | 1.27 W | 10.20 W |
+| Half-Life 2 · M1 Max · six maps | OpenGL | 4.25 ms | 2.78 W | 26.13 W |
+| Half-Life 2 · M1 Max · six maps | Metal | 2.63 ms | 2.56 W | 24.72 W |
+
+- **CS:S** used the same 4K Dust II replay. OpenGL and E22 ran three times each in alternating order. E162 ran in a separate session, so the whole-Mac difference can include other factors.
+- **Half-Life 2** used 13 matched pairs at 3024 × 1898 on the built-in display. Metal cut GPU time by **38%** and whole-Mac power by **1.41 W** on average. The newer bloom and exposure path saved a further 0.72–1.02 W in four separate pairs on two maps.
+
+Both tests used a 120 fps cap with vsync off. GPU time per target frame is GPU time per second divided by 120. These measurements predate the latest graphics defaults.
+
+[CS:S results](measurements/README.md) · [Half-Life 2 results by map and method](measurements/hl2.md)
+
+## Features
+
+- **Graphics controls.** Hover over a setting in **Options > Video > Advanced** for an explanation. Stars mark recommended choices. New profiles start with 16× anisotropic filtering, Very High textures, bloom enabled, a 120 fps cap, and motion blur and antialiasing off.
+- **Antialiasing and frame rate.** Choose Valve AA or FXAA to smooth scene edges before drawing the HUD. Switch between 60 and 120 fps and save the choice separately for each game.
+- **Shader preparation.** The build precompiles Metal shader variants. The launcher selects the matching lists so the engine can prepare known graphics pipelines before play. New scenes can still require a pipeline.
+- **Mac display and input.** Native Retina fullscreen, high-DPI text and menus, SDL3 input and keyboard shortcuts, and a frame limiter that sleeps between frames.
+- **Counter-Strike: Source.** Switch between distance fog and Classic fog on the 18 stock maps. Fixes cover flashlight shadows, lighting on faces, glowing lamps and the placement of grass textures. Chat and the location label scale with the HUD.
+- **Half-Life 2.** A 90° starting field of view with Valve's 75° marked on the slider, HDR fog, corrected reflections and a fix for flickering lamp glows.
+
+[Graphics settings, shader coverage and known limits](games/README.md)
 
 ## Supported games
 
@@ -27,27 +54,9 @@ Both sessions used the same 3840 × 2160 replay on a 120 Hz external display wit
 | Counter-Strike: Source | `./build.sh cstrike` | `./run.sh cstrike` | 2,130 per fog mode | 1,680 per mode |
 | Half-Life 2 (base game) | `./build.sh hl2` | `./run.sh hl2` | 6,397 | 8,336 |
 
-**Half-Life 2** has its own shader set, HDR fog, reflections and field-of-view controls. New profiles start at 90° and the menu marks the original 75°. The shader lists cover all 1,475 distinct pipeline combinations recorded across 69 campaign maps. Support is experimental. A full playthrough remains unverified.
-
-**Counter-Strike: Source** adds a choice between distance fog and Classic fog, lighting fixes and updated Advanced Video controls. The target is intended for local play.
-
-Both games support up to 16× anisotropic filtering, Valve AA or FXAA, bloom and a 60 or 120 FPS cap. The defaults are 120 FPS, AA off and motion blur off. Episode One, Episode Two, Lost Coast and Portal are outside the current release.
-
-I share this work as is and may occasionally push updates for my own use. Issues and pull requests are closed. I grant no additional licence or rights beyond the applicable upstream terms. This project is for noncommercial use. The existing terms for third-party files are listed under **Licence**.
+CS:S targets local play. Half-Life 2 support is experimental. The lists cover all 1,475 distinct pipelines recorded across 69 campaign maps. A full playthrough remains unverified. Episode One, Episode Two, Lost Coast and Portal are outside this release.
 
 ## How the renderer evolved
-
-**E162** drew the round-end avatar glow
-and MVP star with fewer full-screen buffer operations. On the M5 Air
-the ten seconds containing the card used **0.84 W less** than E91.
-The saving depends on how often the card appears.
-[Inferno power, latency and image checks](measurements/README.md#e162-on-inferno)
-
-I also played matches with 12 bots on my M5 MacBook Air (10-core GPU).
-The whole Mac drew **9.5–12 W** on most maps. The most demanding map so far
-was `cs_militia`, where the Air sometimes drew **about 2 W more**. The
-fanless Air felt a little warmer, but I saw no thermal throttling. Heat was
-never an issue on my actively cooled M1 Max.
 
 | Version | What changed | Measured result |
 |:---|:---|:---|
@@ -56,8 +65,20 @@ never an issue on my actively cooled M1 Max.
 | [Metal E31](measurements/history.md#camera-cuts-input-and-menus) | E31c drew the round-end panel with fewer operations and the same colors. | With the panel visible, the M1 Max drew **0.91 W less** (25.04 W to 24.13 W). |
 | [Metal E91](measurements/README.md#what-changed-in-e91) | The engine set frame deadlines. Metal reused bindings and copied fewer shader constants. | The M5 Air averaged **8.35 ms** from frame start to presentation at 4K. Game CPU power was 0.205 W. |
 | [Metal E162](measurements/README.md#e162-on-inferno) | Two more round-end images can keep the HUD pass color-only. | In a 30-second Inferno replay on the M5 Air, whole power fell from 10.76 to 10.45 W. Frame start to presentation averaged 8.95 and 9.05 ms. |
+| [CS:S E162M](games/README.md) | Added saved video choices, two fog modes and precompiled shader sets for each. | Each mode has 2,130 shader variants and 1,680 pipeline entries. |
+| [Half-Life 2](measurements/hl2.md) | Ported the campaign shaders and reused the CS:S bloom and exposure path. | The two exposure paths agreed on all 33,774 counts in a comparison run. |
 
-The CS:S E162M graphics changes and the HL2 target are described in [Game targets](games/README.md).
+In CS:S, **E162** drew the round-end avatar glow
+and MVP star with fewer full-screen buffer operations. On the M5 Air
+the ten seconds containing the card used **0.84 W less** than E91.
+The saving depends on how often the card appears.
+[Inferno power, latency and image checks](measurements/README.md#e162-on-inferno)
+
+I also played CS:S matches with 12 bots on my M5 MacBook Air (10-core GPU).
+The whole Mac drew **9.5–12 W** on most maps. The most demanding map so far
+was `cs_militia`, where the Air sometimes drew **about 2 W more**. The
+fanless Air felt a little warmer, but I saw no thermal throttling. Heat was
+never an issue on my actively cooled M1 Max.
 
 The M1 Max panel test used the built-in display. A separate 4K test on an
 external 60 Hz display paired OpenGL with E22. Whole-Mac power fell from
@@ -65,7 +86,9 @@ external 60 Hz display paired OpenGL with E22. Whole-Mac power fell from
 
 [OpenGL and E22 measurements](https://github.com/mizaimao/source-engine-metal/blob/a5db3b846cff88453f1177eecc9e7a6ba9952c3e/README.md#earlier-opengl-comparison-with-metal-e22) · [Dust II and Office results](measurements/README.md#dust-ii-and-office-december-13) · [Image checks](measurements/README.md#image-checks)
 
-## Image accuracy and frame pacing
+[Early tests](measurements/history.md) · [100 follow-up trials](measurements/trials.md)
+
+## CS:S image accuracy and frame pacing
 
 - In an earlier six-frame 4K comparison, 99.48% of Metal pixels
   matched OpenGL exactly. 607 pixels differ by more than one level of 255 and 57 by more than
@@ -129,7 +152,9 @@ safe when trying an experimental build.
 
 ## Patches
 
-The build applies the shared patches to 9f9a2053, followed by the selected game patches.
+The build starts from [upstream 9f9a2053](https://github.com/nillerusr/source-engine/commit/9f9a2053b7a449ec8389c3eeaad693aa113396ec). It applies 25 shared engine patches in filename order, then three from the selected game's folder. [The patch tool](tools/apply.py) checks the revision, requires a clean checkout and verifies the combined change before writing it. Both sets applied cleanly at this revision. Shader preparation applies the [radial fog patch](games/radial-fog.patch) separately for Half-Life 2 and CS:S Distance. A newer checkout needs a fresh check.
+
+We backport selected rendering changes from later Source code. For example, [the 64-bit grass fix](patches/0037-detail-sprites.patch) adapts [Valve's SDK 2013 sprite code](https://github.com/ValveSoftware/source-sdk-2013/blob/0759e2e8e179d5352d81d0d4aaded72c1704b7a9/src/game/client/detailobjectsystem.cpp) and initializes unused entries in the final group. Other fixes, such as distance fog on the stock CS:S maps, reproduce behaviour observed in the retail game. The scope here is graphics and the Mac interface. The broader command parser, map, model, caption and save fixes in the tested game packages are outside this patch set.
 
 - `0002` uses the header of the libjpeg the engine links (a build fix).
 - `0003` fullscreen at the display's own pixel size on Retina displays.
@@ -167,6 +192,8 @@ optimization preserves the original colour conversion when the target changes.
 See [the implementation notes](measurements/README.md#what-changed-in-e91).
 
 ## Licence
+
+I share this work as is and may occasionally push updates for my own use. Issues and pull requests are closed. I grant no additional licence or rights beyond the applicable upstream terms. This project is for noncommercial use.
 
 This repository follows the pinned upstream licensing terms and adds no project-wide licence. The
 Source 1 SDK licence permits free distribution of the SDK and directs commercial-use inquiries to
