@@ -1,0 +1,43 @@
+diff --git a/game/client/c_baseanimating.cpp b/game/client/c_baseanimating.cpp
+--- a/game/client/c_baseanimating.cpp
++++ b/game/client/c_baseanimating.cpp
+@@ -3499,5 +3499,38 @@ void C_BaseAnimating::DoAnimationEvents( CStudioHdr *pStudioHdr )
+ 			continue;
+
+-		if ( (pevent[i].cycle > m_flPrevEventCycle && pevent[i].cycle <= flEventCycle) )
++		float eventCycle = pevent[i].cycle;
++#if defined( CSTRIKE_DLL ) && defined( OSX )
++		// Match the primary latch click to the rendered magazine, accounting for
++		// the attack in the stock sample and the Mac audio queue. Frames are
++		// from the model, independent of the display rate. Never edit the model.
++		if ( pevent[i].event == CL_EVENT_SOUND && IsViewModel() && GetModel() )
++		{
++			static const struct
++			{
++				const char *model, *sequence, *sound;
++				int count, lastFrame, original, adjusted;
++			} cues[] = {
++				{ "models/weapons/v_rif_sg552.mdl", "reload", "Weapon_SG552.Clipin", 3, 102, 61, 41 },
++				{ "models/weapons/v_rif_sg552.mdl", "reload", "Weapon_SG552.Boltpull", 3, 102, 90, 73 },
++				{ "models/weapons/v_pist_glock18.mdl", "glock_reload", "Weapon_Glock.Clipin", 4, 75, 38, 34 },
++				{ "models/weapons/v_pist_elite.mdl", "reload", "Weapon_ELITE.Rclipin", 5, 94, 36, 30 },
++				{ "models/weapons/v_pist_elite.mdl", "reload", "Weapon_ELITE.Lclipin", 5, 94, 59, 51 },
++				{ "models/weapons/v_rif_m4a1.mdl", "reload", "Weapon_M4A1.Clipin", 3, 113, 53, 46 },
++				{ "models/weapons/v_rif_m4a1.mdl", "reload_unsil", "Weapon_M4A1.Clipin", 3, 113, 53, 46 },
++				{ "models/weapons/v_mach_m249para.mdl", "reload", "Weapon_M249.Boxin", 5, 171, 80, 75 },
++			};
++			for ( const auto &cue : cues )
++			{
++				if ( seqdesc.numevents == cue.count && fabsf( eventCycle * cue.lastFrame - cue.original ) < 0.01f &&
++					 !Q_stricmp( pevent[i].pszOptions(), cue.sound ) && !Q_stricmp( seqdesc.pszLabel(), cue.sequence ) &&
++					 !Q_stricmp( modelinfo->GetModelName( GetModel() ), cue.model ) )
++				{
++					eventCycle = float( cue.adjusted ) / cue.lastFrame;
++					break;
++				}
++			}
++		}
++#endif
++		if ( eventCycle > m_flPrevEventCycle && eventCycle <= flEventCycle )
+ 		{
+ 			if ( watch )

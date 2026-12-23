@@ -1,0 +1,112 @@
+diff --git a/engine/audio/snd_dev_mac_audioqueue.cpp b/engine/audio/snd_dev_mac_audioqueue.cpp
+--- a/engine/audio/snd_dev_mac_audioqueue.cpp
++++ b/engine/audio/snd_dev_mac_audioqueue.cpp
+@@ -83,10 +83,11 @@ private:
+
+ 	int			m_buffersSent;
+-	int			m_buffersCompleted;
++	CInterlockedInt	m_buffersCompleted;
+ 	int			m_pauseCount;
+ 	bool		m_bSoundsShutdown;
+ 	
+ 	bool m_bFailed;
+-	bool m_bRunning;
++	CInterlockedInt	m_bRunning;
++	enum { FRAMES_PER_BUFFER = BUFFER_SIZE / (2 * sizeof(short)) };
+ 	
+ 	
+@@ -98,6 +99,5 @@ CAudioDeviceAudioQueue *wave = NULL;
+ static void AudioCallback(void *pContext, AudioQueueRef pQueue, AudioQueueBufferRef pBuffer)
+ {
+-	if ( wave )
+-		wave->BufferCompleted();
++	static_cast<CAudioDeviceAudioQueue *>(pContext)->BufferCompleted();
+ }
+
+@@ -181,7 +181,7 @@ void AudioQueueIsRunningCallback( void* inClientData, AudioQueueRef inAQ, AudioQ
+ 	
+ 	UInt32 running = 0;
+-	UInt32 size;
+-	OSStatus err = AudioQueueGetProperty(inAQ, kAudioQueueProperty_IsRunning, &running, &size);
+-	audioqueue->SetRunning( running != 0 );
++	UInt32 size = sizeof(running);
++	if ( AudioQueueGetProperty(inAQ, kAudioQueueProperty_IsRunning, &running, &size) == noErr )
++		audioqueue->SetRunning( running != 0 );
+ 	//DevWarning( "AudioQueueStart %d\n", running );
+ }
+@@ -301,10 +301,10 @@ int CAudioDeviceAudioQueue::PaintBegin( float mixAheadTime, int soundtime, int p
+ 	//  endtime - target for samples in mixahead buffer at speed
+
+-	unsigned int endtime = soundtime + mixAheadTime * DeviceDmaSpeed();
+-	
+-	int samps = DeviceSampleCount() >> (DeviceChannels()-1);
+-
+-	if ((int)(endtime - soundtime) > samps)
+-		endtime = soundtime + samps;
++	// Mix ahead from buffers returned by AudioQueue. Keep one slot free
++	// so a full ring cannot look empty to PaintEnd.
++	const int capacity = (NUM_BUFFERS_SOURCES - 1) * FRAMES_PER_BUFFER;
++	const int minimum = 4 * FRAMES_PER_BUFFER;
++	const int ahead = int( clamp( mixAheadTime * DeviceDmaSpeed(), float(minimum), float(capacity) ) );
++	int endtime = soundtime + ahead;
+
+ 	if ((endtime - paintedtime) & 0x3)
+@@ -324,6 +324,4 @@ int CAudioDeviceAudioQueue::PaintBegin( float mixAheadTime, int soundtime, int p
+ void CAudioDeviceAudioQueue::PaintEnd( void )
+ {
+-	int	cblocks = 4 << 1; 
+-
+ 	if ( m_bRunning && m_buffersSent == m_buffersCompleted )
+ 	{
+@@ -333,9 +331,8 @@ void CAudioDeviceAudioQueue::PaintEnd( void )
+ 	}
+
+-	//
+-	// submit a few new sound blocks
+-	//
+-	// 44K sound support
+-	while (((m_buffersSent - m_buffersCompleted) >> SAMPLE_16BIT_SHIFT) < cblocks)
++	// Submit only complete stereo buffers the mixer has written. A short
++	// mixahead must never enqueue stale samples from the last ring lap.
++	const int ready = ((g_paintedtime / FRAMES_PER_BUFFER) - m_buffersSent) & BUFF_MASK;
++	for ( int i = 0; i < ready && m_buffersSent - m_buffersCompleted < 16; ++i )
+ 	{	
+ 		int iBuf = m_buffersSent&BUFF_MASK; 
+@@ -349,4 +346,5 @@ void CAudioDeviceAudioQueue::PaintEnd( void )
+ 		{
+ 			DevMsg( "Failed to AudioQueueEnqueueBuffer output %d\n", (int)err );
++			break;
+ 		}
+ 		
+@@ -366,11 +364,7 @@ void CAudioDeviceAudioQueue::PaintEnd( void )
+ int CAudioDeviceAudioQueue::GetOutputPosition( void )
+ {
+-	int s = m_buffersSent * BUFFER_SIZE;
+-
+-	s >>= SAMPLE_16BIT_SHIFT;
+-
+-	s &= (DeviceSampleCount()-1);
+-
+-	return s / DeviceChannels();
++	// Buffers still queued have not played yet. Counting them here adds
++	// their entire duration a second time on top of snd_mixahead.
++	return (m_buffersCompleted & BUFF_MASK) * FRAMES_PER_BUFFER;
+ }
+
+diff --git a/engine/audio/snd_dma.cpp b/engine/audio/snd_dma.cpp
+--- a/engine/audio/snd_dma.cpp
++++ b/engine/audio/snd_dma.cpp
+@@ -643,4 +643,13 @@ void S_Startup( void )
+ 			Error( "Unable to init audio" );
+ 		}
++#if defined( OSX )
++		// AudioQueue now measures ahead from completed buffers. Keep room for
++		// a frame hitch, and respect an explicit snd_mixahead setting.
++		const bool useDefault = !V_strcmp( snd_mixahead.GetString(), snd_mixahead.GetDefault() );
++		const char *mixDefault = !V_strcmp( g_AudioDevice->DeviceName(), "AudioQueue" ) ? "0.050" : "0.1";
++		snd_mixahead.SetDefault( mixDefault );
++		if ( useDefault )
++			snd_mixahead.SetValue( mixDefault );
++#endif
+ 	}
+ }

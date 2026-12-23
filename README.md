@@ -19,6 +19,8 @@ CS:S presented **119.6 frames/s** on Dust II and Inferno. Half-Life 2 had a medi
 
 CS:S used four 30-second samples per map on E162. The Half-Life 2 sessions predate the expanded shader lists. The delay ends at Metal's presentation timestamp and excludes input sampling and physical display scanout.
 
+In a separate 4K Half-Life 2 test on the Air, the same Coast save drew **13.51 W at 120 fps** and **9.78 W at 60 fps** with V-Sync off. [Settings, durations and limits](measurements/hl2.md#coast-power-on-the-air)
+
 ### OpenGL vs. Metal
 
 | Test | Renderer | GPU time per target frame | GPU power | Whole Mac |
@@ -39,11 +41,11 @@ Both tests used a 120 fps cap with vsync off. GPU time per target frame is GPU t
 ## Features
 
 - **Graphics controls.** Hover over a setting in **Options > Video > Advanced** for an explanation. Stars mark recommended choices. New profiles start with 16× anisotropic filtering, Very High textures, bloom enabled, a 120 fps cap, and motion blur and antialiasing off.
-- **Antialiasing and frame rate.** Choose Valve AA or FXAA to smooth scene edges before drawing the HUD. Switch between 60 and 120 fps and save the choice separately for each game.
+- **Antialiasing and frame rate.** Choose Valve AA or FXAA to smooth scene edges before drawing the HUD. Select a 60 or 120 fps cap independently of Low Latency or V-Sync. Each game saves its own settings.
 - **Shader preparation.** The build precompiles Metal shader variants. The launcher selects the matching lists so the engine can prepare known graphics pipelines before play. New scenes can still require a pipeline.
-- **Mac display and input.** Native Retina fullscreen, high-DPI text and menus, SDL3 input and keyboard shortcuts, and a frame limiter that sleeps between frames.
-- **Counter-Strike: Source.** Switch between distance fog and Classic fog on the 18 stock maps. Fixes cover flashlight shadows, lighting on faces, glowing lamps and the placement of grass textures. Chat and the location label scale with the HUD.
-- **Half-Life 2.** A 90° starting field of view with Valve's 75° marked on the slider, HDR fog, corrected reflections and a fix for flickering lamp glows.
+- **Mac display and input.** Native Retina fullscreen modes that account for the MacBook camera area, high-DPI text and menus, SDL3 input and keyboard shortcuts, and a frame limiter that sleeps between frames.
+- **Counter-Strike: Source.** Switch between distance fog and Classic fog on the 18 stock maps. Fixes cover flashlight shadows, lighting on faces, glowing lamps and the placement of grass textures. Chat and the location label scale with the HUD. Audio fixes reduce excess buffering and retime eight reload cues on five weapons.
+- **Half-Life 2.** A 90° starting field of view with Valve's 75° marked on the slider, HDR fog, corrected reflections and fixes for flickering lamp glows, buggy wheelspin and the Citadel reactor image.
 
 [Graphics settings, shader coverage and known limits](games/README.md)
 
@@ -52,9 +54,9 @@ Both tests used a 120 fps cap with vsync off. GPU time per target frame is GPU t
 | Game | Build | Launch | Shader variants | Pipelines |
 |---|---|---|---:|---:|
 | Counter-Strike: Source | `./build.sh cstrike` | `./run.sh cstrike` | 2,130 per fog mode | 1,680 per mode |
-| Half-Life 2 (base game) | `./build.sh hl2` | `./run.sh hl2` | 6,397 | 8,336 |
+| Half-Life 2 (base game) | `./build.sh hl2` | `./run.sh hl2` | 6,397 | 8,484 |
 
-CS:S targets local play. Half-Life 2 support is experimental. The lists cover all 1,475 distinct pipelines recorded across 69 campaign maps. A full playthrough remains unverified. Episode One, Episode Two, Lost Coast and Portal are outside this release.
+CS:S targets local play. Half-Life 2 support is experimental. A player finished the base campaign on packaged Mac builds across several revisions. The public source release has separate [verification limits](games/README.md#what-was-checked). Episode One, Episode Two, Lost Coast and Portal are outside this release.
 
 ## How the renderer evolved
 
@@ -141,8 +143,11 @@ python3 tools/extract-shaders.py "/path/to/demo-vpks" \
 # Half-Life 2
 python3 tools/extract-shaders.py "/path/to/demo-vpks" \
   out-hl2/runtime/hl2/hl2_misc_dir.vpk out-hl2/runtime/hl2/custom/source-shaders
+python3 tools/portalrift.py out-hl2/runtime/hl2
 ./run.sh hl2
 ```
+
+The HL2 helper reads the reactor material from your archive and writes a local override under `hl2/custom/metal-video`. It leaves your archive intact and refuses to overwrite an edited material. Remove that override to revert the change.
 
 The wrapper selects Metal, a shader folder and a saved cap before startup.
 Launching `hl2_launcher` directly still defaults to OpenGL. Keep the two
@@ -152,7 +157,7 @@ safe when trying an experimental build.
 
 ## Patches
 
-The build starts from [upstream 9f9a2053](https://github.com/nillerusr/source-engine/commit/9f9a2053b7a449ec8389c3eeaad693aa113396ec). It applies 25 shared engine patches in filename order, then three from the selected game's folder. [The patch tool](tools/apply.py) checks the revision, requires a clean checkout and verifies the combined change before writing it. Both sets applied cleanly at this revision. Shader preparation applies the [radial fog patch](games/radial-fog.patch) separately for Half-Life 2 and CS:S Distance. A newer checkout needs a fresh check.
+The build starts from [upstream 9f9a2053](https://github.com/nillerusr/source-engine/commit/9f9a2053b7a449ec8389c3eeaad693aa113396ec). It applies 26 shared engine patches in filename order, then six for CS:S or five for HL2. [The patch tool](tools/apply.py) checks the revision, requires a clean checkout and verifies the combined change before writing it. Both sets applied cleanly at this revision. Shader preparation applies the [radial fog patch](games/radial-fog.patch) separately for Half-Life 2 and CS:S Distance. A newer checkout needs a fresh check.
 
 We backport selected rendering changes from later Source code. For example, [the 64-bit grass fix](patches/0037-detail-sprites.patch) adapts [Valve's SDK 2013 sprite code](https://github.com/ValveSoftware/source-sdk-2013/blob/0759e2e8e179d5352d81d0d4aaded72c1704b7a9/src/game/client/detailobjectsystem.cpp) and initializes unused entries in the final group. Other fixes, such as distance fog on the stock CS:S maps, reproduce behaviour observed in the retail game. The scope here is graphics and the Mac interface. The broader command parser, map, model, caption and save fixes in the tested game packages are outside this patch set.
 

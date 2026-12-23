@@ -1,0 +1,102 @@
+diff --git a/gameui/OptionsSubVideo.cpp b/gameui/OptionsSubVideo.cpp
+--- a/gameui/OptionsSubVideo.cpp
++++ b/gameui/OptionsSubVideo.cpp
+@@ -561,4 +561,5 @@ public:
+ 				m_pWaterDetail->SilentActivateItem( m_AcceptedDetails.water );
+ 				m_pAntialiasingMode->SilentActivateItemByRow( m_AcceptedDetails.aa );
++				m_pVSync->SilentActivateItemByRow( m_AcceptedDetails.vsync );
+ 				if ( m_pBloom )
+ 					m_pBloom->SetSelected( m_AcceptedDetails.bloom );
+@@ -701,7 +702,17 @@ public:
+ 			choice( m_pAntialiasingMode, 0, "Off (recommended). Smoothing edges uses more power at high resolutions." );
+ 			choice( m_pFilteringMode, 5, "16x (recommended). Keeps floors and walls sharp when viewed at an angle." );
+-			choice( m_pVSync, 0, "Disabled (recommended). Reduces delay. Enable it if you see tearing." );
++			// Keep the existing mat_vsync values so saved profiles keep their mode.
++			m_pVSync->UpdateItem( m_pVSync->GetItemIDFromRow( 0 ), "Low Latency", NULL );
++			m_pVSync->UpdateItem( m_pVSync->GetItemIDFromRow( 1 ), "V-Sync", NULL );
++			const char *timingTip = "Low Latency (recommended) sends frames without waiting for the next refresh. "
++				"V-Sync reduces tearing but added delay and used more power in our M5 Air tests at 4K and 120 Hz.";
++			if ( Label *label = dynamic_cast<Label *>( FindChildByName( "Label10" ) ) )
++			{
++				label->SetText( "Frame timing" );
++				hint( label, timingTip );
++			}
++			choice( m_pVSync, 0, timingTip );
+ 			choice( m_pMotionBlur, 0, "Disabled (recommended). Keeps the picture clear during quick turns." );
+-			choice( m_pMulticore, 1, "Automatic (recommended). Allows a separate render thread. VSync can switch rendering to one thread." );
++			choice( m_pMulticore, 1, "Automatic (recommended). Allows a separate render thread. V-Sync can switch rendering to one thread." );
+ 			choice( m_pLimit, 1, "120 FPS (recommended) for smoother motion. Choose 60 FPS to reduce power use." );
+ 			if ( CCvarSlider *fov = dynamic_cast<CCvarSlider *>( FindChildByName( "FOVSlider" ) ) )
+@@ -711,4 +722,21 @@ public:
+ 			}
+ 			hint( m_pBloom, "On (recommended). Adds a glow around bright lights on maps with HDR." );
++
++			// Fog belongs to the map. Leave compact layouts without a spare row alone.
++			Panel *footer = FindChildByName( "Label11" );
++			if ( m_pBloom && footer )
++			{
++				int x = m_pBloom->GetXPos();
++				int h = m_pBloom->GetTall();
++				int y = m_pBloom->GetYPos() + h + h / 2;
++				if ( y + h <= footer->GetYPos() )
++				{
++					Label *fog = new Label( this, "FogInfo", "Automatic fog follows each map's settings." );
++					fog->SetBounds( x, y, GetWide() - 2 * x, h );
++					fog->SetMouseInputEnabled( true );
++					hint( fog, "This preserves the map's original look. Distance fog measures from your eyes to an object. "
++						"Depth fog measures straight ahead, so objects near the sides can look clearer." );
++				}
++			}
+ 			return;
+ 		}
+@@ -868,4 +896,6 @@ public:
+ 			if ( m_pBloom && m_AcceptedDetails.bloom != m_SavedDetails.bloom )
+ 				ApplyChangesToConVar( "mat_disable_bloom", !m_AcceptedDetails.bloom );
++			if ( m_AcceptedDetails.vsync != m_SavedDetails.vsync )
++				ApplyChangesToConVar( "mat_vsync", m_AcceptedDetails.vsync );
+ 			m_SavedDetails = m_AcceptedDetails;
+ 			m_bUseChanges = false;
+@@ -926,5 +956,8 @@ public:
+ 			ApplyWater( m_pWaterDetail->GetActiveItem() );
+
+-		ApplyChangesToConVar( "mat_vsync", m_pVSync->GetActiveItem() );	 
++#if defined( OSX )
++		if ( !m_bHaveVideoSnapshot )
++#endif
++			ApplyChangesToConVar( "mat_vsync", m_pVSync->GetActiveItem() );
+
+ 		int iMC = m_pMulticore->GetActiveItem();
+@@ -1348,14 +1381,14 @@ private:
+ 	bool m_bHaveVideoSnapshot = false;
+ 	int m_nSavedFOV = 0;
+-	int m_nSavedItems[9];
++	int m_nSavedItems[8];
+ 	int m_nFlashlightOnly = -1;
+ 	struct Details
+ 	{
+ 		int filter, shadow, water, aa;
+-		bool bloom;
++		bool bloom, vsync;
+ 		bool operator!=( const Details &other ) const
+ 		{
+ 			return filter != other.filter || shadow != other.shadow || water != other.water ||
+-				aa != other.aa || bloom != other.bloom;
++				aa != other.aa || bloom != other.bloom || vsync != other.vsync;
+ 		}
+ 	};
+@@ -1369,5 +1402,6 @@ private:
+ 				aa = i;
+ 		return { m_pFilteringMode->GetActiveItem(), m_pShadowDetail->GetActiveItem(),
+-			m_pWaterDetail->GetActiveItem(), aa, m_pBloom && m_pBloom->IsSelected() };
++			m_pWaterDetail->GetActiveItem(), aa, m_pBloom && m_pBloom->IsSelected(),
++			m_pVSync->GetActiveItem() == m_pVSync->GetItemIDFromRow( 1 ) };
+ 	}
+
+@@ -1375,6 +1409,5 @@ private:
+ 	{
+ 		ComboBox *items[] = { m_pModelDetail, m_pTextureDetail,
+-			m_pHDR, m_pVSync,
+-			m_pMulticore, m_pShaderDetail, m_pColorCorrection, m_pMotionBlur, m_pDXLevel };
++			m_pHDR, m_pMulticore, m_pShaderDetail, m_pColorCorrection, m_pMotionBlur, m_pDXLevel };
+ 		COMPILE_TIME_ASSERT( ARRAYSIZE( items ) == ARRAYSIZE( m_nSavedItems ) );
+ 		for ( int i = 0; i < ARRAYSIZE( items ); ++i )

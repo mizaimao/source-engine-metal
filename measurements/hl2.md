@@ -15,6 +15,23 @@ Each interval lasted about ten seconds. The overall rate divides the count of pr
 
 Delay is the mean of the interval averages weighted by the count of timed frames. The timer runs from the start of a frame to Metal's presentation timestamp. It excludes input sampling and display scanout. The renderer rounds interval lengths and means before reporting them.
 
+### Coast power on the Air
+
+On December 18, 2026, a packaged build loaded the same `d2_coast_07` save
+at 3840 × 2160 on a 120 Hz display. The test used a 100.68° field of view,
+trilinear filtering and a lit flashlight with suit drain disabled.
+
+| Frame cap | Timing | Minutes | Presented/s | Delay | GPU | Whole Mac |
+|---:|---|---:|---:|---:|---:|---:|
+| 120 | V-Sync | 24 | 115.0 | 15.2 ms | 2.23 W | 14.04 W |
+| 120 | Low Latency | 24 | 120.0 | 8.1 ms | 1.98 W | 13.51 W |
+| 60 | Low Latency | 20 | 60.1 | 12.9 ms | 0.86 W | 9.78 W |
+
+Each row is one launch. Starting temperatures varied from 34.4 to 45.0 °C.
+The cap had the largest effect here. Low Latency uses V-Sync off. The
+difference between timing modes at 120 applies to this scene and machine.
+The two earlier play sessions above had no power readings.
+
 ## M1 Max replay comparison
 
 Six recordings ran at 3024 × 1898 on the built-in display with a 120 fps cap and vsync off. Each pair replayed the same route on OpenGL and Metal, with 30 seconds of measurement per run. The first two pairs on each map used opposite renderer orders. These measurements used the original bloom and exposure path, before the new video defaults.

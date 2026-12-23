@@ -1,0 +1,79 @@
+diff --git a/appframework/glmrendererinfo_osx.mm b/appframework/glmrendererinfo_osx.mm
+--- a/appframework/glmrendererinfo_osx.mm
++++ b/appframework/glmrendererinfo_osx.mm
+@@ -1497,5 +1497,44 @@ void	GetDriverInfoString_NV( char *driverNameBuf, int driverNameBufLen )
+ }
+
+-// the size in pixels of the panel of the display SDL numbers `sdlDisplay` (the game's
++static size_t SourceFullscreenHeight( CGDirectDisplayID display, size_t width, size_t height )
++{
++#ifdef SOURCE_SDL3
++	// A notched MacBook gives desktop fullscreen only the area below the
++	// camera. The menu bar may be a point taller. Match the launch helper
++	// and Metal's panelScale, even when macOS scales the desktop.
++	if ( width && height && CGDisplayIsBuiltin( display ) )
++	{
++		for ( NSScreen *screen in [NSScreen screens] )
++		{
++			if ( [[screen.deviceDescription objectForKey:@"NSScreenNumber"] unsignedIntValue] != display )
++				continue;
++			const NSRect frame = screen.frame;
++			const CGFloat inset = screen.safeAreaInsets.top;
++			if ( inset > 0 && frame.size.width > 0 )
++			{
++				// In fullscreen the menu bar hides. Keep its measured height
++				// from mode enumeration for the same built-in display and scale.
++				static CGDirectDisplayID measured = kCGNullDirectDisplay;
++				static NSSize points = {};
++				static CGFloat top = 0;
++				if ( display != measured || !NSEqualSizes( frame.size, points ) )
++				{
++					measured = display;
++					points = frame.size;
++					top = 0;
++				}
++				top = MAX( top, MAX( inset, NSMaxY( frame ) - NSMaxY( screen.visibleFrame ) ) );
++				const long usable = lround( ( frame.size.height - top ) * width / frame.size.width );
++				if ( usable > 0 && (size_t)usable < height )
++					return (size_t)usable;
++			}
++			break;
++		}
++	}
++#endif
++	return height;
++}
++
++// The fullscreen area in pixels of the display SDL numbers `sdlDisplay` (the game's
+ // sdl_displayindex, ScreenDisplayIndex in videoconfig_mac.cfg), for the video options
+ // (gameui/OptionsSubVideo.cpp, which finds this with dlsym): the game can be on another display than the
+@@ -1545,5 +1584,5 @@ void	GetDriverInfoString_NV( char *driverNameBuf, int driverNameBufLen )
+ 		return false;
+ 	*width = (int)panelWidth;
+-	*height = (int)panelHeight;
++	*height = (int)SourceFullscreenHeight( display, panelWidth, panelHeight );
+ 	return true;
+ }
+@@ -1649,6 +1688,21 @@ void	GetDriverInfoString_NV( char *driverNameBuf, int driverNameBufLen )
+ 				}
+ 			}
++			// The area below the camera usually isn't a Core Graphics mode.
++			// Include it so switching back to native works after a lower size.
++			const size_t usableHeight = SourceFullscreenHeight( online[d], panelWidth, panelHeight );
++			if ( usableHeight < panelHeight )
++			{
++				panelHeight = usableHeight;
++				bool listed = false;
++				FOR_EACH_VEC( *m_modes, j )
++				{
++					const GLMDisplayModeInfoFields &info = (*m_modes)[j]->m_info;
++					listed |= info.m_modePixelWidth == panelWidth && info.m_modePixelHeight == panelHeight;
++				}
++				if ( !listed )
++					m_modes->AddToTail( new GLMDisplayMode( (uint)panelWidth, (uint)panelHeight, panelRefresh ) );
++			}
+ 			// in game.log, to check which displays the list was made from
+-			printf( "Source modes: display %u of %u (id %u%s), panel %zu x %zu\n", d + 1, onlineCount, (unsigned)online[d],
++			printf( "Source modes: display %u of %u (id %u%s), fullscreen %zu x %zu\n", d + 1, onlineCount, (unsigned)online[d],
+ 				CGDisplayIsMain( online[d] ) ? ", main" : "", panelWidth, panelHeight );
+ 			for ( CFIndex i = 0; i < CFArrayGetCount( all ); i++ )
